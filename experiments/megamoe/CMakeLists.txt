@@ -73,6 +73,27 @@ endif()
 foreach(item IN ITEMS EP16_B7 EP16_B7_TRANSPORT_MASK)
     list(APPEND megamoe_definitions DEEPEP_MEGAMOE_W8A8_${item}=${DEEPEP_MEGAMOE_W8A8_${item}})
 endforeach()
+# Independent EP32 opt-in. No transport is selected until the experiment names it.
+set(DEEPEP_MEGAMOE_W8A8_EP32_B7 "0" CACHE STRING "Experimental EP32 B7 host gate")
+set(DEEPEP_MEGAMOE_W8A8_EP32_B7_TRANSPORT_MASK "-1" CACHE STRING "EP32 B7 transport mask (-1=disabled)")
+if(NOT DEEPEP_MEGAMOE_W8A8_EP32_B7 MATCHES "^[01]$" OR
+   NOT DEEPEP_MEGAMOE_W8A8_EP32_B7_TRANSPORT_MASK MATCHES "^(-1|[0-9]|[12][0-9]|3[01])$")
+    message(FATAL_ERROR "Invalid EP32_B7 gate or transport mask")
+endif()
+if(DEEPEP_MEGAMOE_W8A8_EP32_B7)
+    if(NOT DEEPEP_MEGAMOE_W8A8_INDEPENDENT_SCALE EQUAL 1 OR
+       NOT DEEPEP_MEGAMOE_W8A8_DATA_STAGES EQUAL 3 OR
+       NOT DEEPEP_MEGAMOE_W8A8_SCALE_K_BLOCKS EQUAL 16 OR
+       NOT DEEPEP_MEGAMOE_W8A8_WEIGHT_PREFETCH EQUAL 1 OR
+       DEEPEP_MEGAMOE_W8A8_PIPELINED_UNPERMUTE OR DEEPEP_MEGAMOE_W8A8_WEIGHT_ORDER OR
+       DEEPEP_MEGAMOE_W8A8_FORWARD_ORDER OR DEEPEP_MEGAMOE_W8A8_PERSISTENT_WGRAD OR
+       DEEPEP_MEGAMOE_W8A8_EP32_B7_TRANSPORT_MASK LESS 0)
+        message(FATAL_ERROR "EP32_B7 requires exact B7 policy, other experiments off, and explicit transport mask")
+    endif()
+endif()
+foreach(item IN ITEMS EP32_B7 EP32_B7_TRANSPORT_MASK)
+    list(APPEND megamoe_definitions DEEPEP_MEGAMOE_W8A8_${item}=${DEEPEP_MEGAMOE_W8A8_${item}})
+endforeach()
 option(DEEPEP_MEGAMOE_UDMA "Use UDMA for remote MegaMoE training payloads" OFF)
 if(DEEPEP_MEGAMOE_UDMA)
     list(APPEND megamoe_definitions DEEPEP_MEGAMOE_UDMA=1)
