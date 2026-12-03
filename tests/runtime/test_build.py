@@ -153,7 +153,7 @@ def test_beta_never_silently_enabled(build, value):
 @pytest.mark.parametrize("option,value", [
     ("PIPELINED_UNPERMUTE", "yes"), ("INDEPENDENT_SCALE", "2"),
     ("EP16_B7", "2"), ("EP16_B7_TRANSPORT_MASK", "-2"), ("EP16_B7_TRANSPORT_MASK", "32"),
-    ("EP16_B7_DW1_OWNER_ROTATE", "2"),
+    ("EP16_B7_DW1_OWNER_ROTATE", "2"), ("EP16_B7_UNPERMUTE", "2"),
     ("DATA_STAGES", "4"), ("SCALE_K_BLOCKS", "3"),
     ("WEIGHT_ORDER", "9"), ("FORWARD_ORDER", "9"), ("WEIGHT_PREFETCH", "yes"), ("PERSISTENT_WGRAD", "-1"),
 ])
@@ -167,11 +167,11 @@ def test_w8a8_candidate_isolates_native_build_cache(build):
     baseline = {"megamoe": {"w8a8_pipelined_unpermute": "0", "w8a8_tuning": {
         "INDEPENDENT_SCALE": 0, "DATA_STAGES": 2, "SCALE_K_BLOCKS": 2,
         "WEIGHT_ORDER": 0, "FORWARD_ORDER": 0, "WEIGHT_PREFETCH": 0, "PERSISTENT_WGRAD": 0,
-        "EP16_B7": 0, "EP16_B7_TRANSPORT_MASK": -1, "EP16_B7_DW1_OWNER_ROTATE": 0}}}
+        "EP16_B7": 0, "EP16_B7_TRANSPORT_MASK": -1, "EP16_B7_DW1_OWNER_ROTATE": 0, "EP16_B7_UNPERMUTE": 0}}}
     before = build.build_cache_key(baseline)
     for option, value in [("INDEPENDENT_SCALE", 1), ("DATA_STAGES", 3),
                           ("EP16_B7", 1), ("EP16_B7_TRANSPORT_MASK", 17),
-                          ("EP16_B7_DW1_OWNER_ROTATE", 1),
+                          ("EP16_B7_DW1_OWNER_ROTATE", 1), ("EP16_B7_UNPERMUTE", 1),
                           ("SCALE_K_BLOCKS", 16), ("WEIGHT_ORDER", 8), ("FORWARD_ORDER", 4), ("WEIGHT_PREFETCH", 1), ("PERSISTENT_WGRAD", 1)]:
         tuning = {**baseline["megamoe"]["w8a8_tuning"], option: value}
         changed = {"megamoe": {**baseline["megamoe"], "w8a8_tuning": tuning}}
@@ -880,3 +880,41 @@ def ep16_dw1_owner_environment():
 def test_ep16_dw1_owner_exact_policy_passes_until_sdk(build):
     with pytest.raises(RuntimeError, match="ASCEND_HOME_PATH"):
         build.build_configuration(ep16_dw1_owner_environment())
+
+
+@pytest.mark.parametrize("owner,unpermute", [(0, 0), (1, 0), (0, 1), (1, 1)])
+@pytest.mark.parametrize("mask", range(32))
+def test_ep16_full8_owner_transport_policy_before_sdk(build, owner, unpermute, mask):
+    env = ep16_dw1_owner_environment()
+    env.update({"DEEPEP_MEGAMOE_W8A8_EP16_B7_DW1_OWNER_ROTATE": str(owner),
+                "DEEPEP_MEGAMOE_W8A8_EP16_B7_UNPERMUTE": str(unpermute),
+                "DEEPEP_MEGAMOE_W8A8_EP16_B7_TRANSPORT_MASK": str(mask)})
+    accepted = not (owner or unpermute) or mask == 22
+    with pytest.raises(RuntimeError, match="ASCEND_HOME_PATH" if accepted else "EP16_B7"):
+        build.build_configuration(env)
+
+
+@pytest.mark.parametrize("option,value", [
+    ("EP16_B7", "0"), ("EP16_B7_TRANSPORT_MASK", "-1"), ("INDEPENDENT_SCALE", "0"),
+    ("DATA_STAGES", "2"), ("SCALE_K_BLOCKS", "8"), ("WEIGHT_PREFETCH", "0"),
+    ("WEIGHT_ORDER", "1"), ("FORWARD_ORDER", "1"), ("PERSISTENT_WGRAD", "1"),
+    ("PIPELINED_UNPERMUTE", "1"), ("EP16_B7_UNPERMUTE", "2"),
+    ("EP16_B7_DW1_OWNER_ROTATE", "2"),
+])
+def test_ep16_full8_owner_rejects_mixed_policy_before_sdk(build, option, value):
+    env = ep16_dw1_owner_environment()
+    env["DEEPEP_MEGAMOE_W8A8_EP16_B7_UNPERMUTE"] = "1"
+    env["DEEPEP_MEGAMOE_W8A8_" + option] = value
+    with pytest.raises(RuntimeError, match="EP16_B7|WEIGHT_PREFETCH"):
+        build.build_configuration(env)
+
+
+
+def test_ep16_full8_owner_components_have_distinct_build_cache_keys(build):
+    keys = set()
+    for owner, unpermute in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        config = {"megamoe": {"w8a8_tuning": {
+            "EP16_B7": 1, "EP16_B7_TRANSPORT_MASK": 22,
+            "EP16_B7_DW1_OWNER_ROTATE": owner, "EP16_B7_UNPERMUTE": unpermute}}}
+        keys.add(build.build_cache_key(config))
+    assert len(keys) == 4

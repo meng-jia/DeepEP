@@ -2,6 +2,7 @@
 // W8A8 training-only ping-pong DMA; preserve the existing FP32 route order
 // and the separate routed/shared BF16 rounding boundaries.
 #pragma once
+#include "common/mega_moe_w8a8_unpermute_layout.hpp"
 
 namespace MegaMoeImpl {
 // BF16 -> FP32 conversion is exact. Keep one FP32 add per route in its
@@ -27,20 +28,26 @@ __simd_vf__ inline void AccumulateW8A8RouteVF(__ubuf__ float* sum, __ubuf__ bflo
         }
     }
 }
-__aicore__ inline void UnpermuteW8A8Pipelined(const TokenUnpermuteConfig& context,
+template <bool SharedL2Bypass, bool Full8>
+__aicore__ inline void UnpermuteW8A8PipelinedImpl(const TokenUnpermuteConfig& context,
                                              const MoeStageCommonConfig& common, const Params& params)
 {
     if constexpr (g_coreType == AIC) return;
-    constexpr uint32_t width = 8192;
-    // Two BF16 input slots, one FP32 conversion scratch, two FP32 sums and
-    // two BF16 output slots. No overlap with the now-retired routing scratch.
-    static_assert(163840 <= Catlass::Arch::Ascend950::UB_SIZE);
+    static_assert(!Full8 || SharedL2Bypass);
+    using Layout = typename std::conditional<Full8, W8A8UnpermuteFull8Layout, W8A8UnpermuteLayout>::type;
+    constexpr uint32_t width = Layout::width;
+    // Two legacy or eight full8 BF16 inputs, one FP32 conversion scratch,
+    // two FP32 sums and two BF16 outputs; retired routing scratch is not live.
+    static_assert(Layout::bytes <= Catlass::Arch::Ascend950::UB_SIZE);
     const auto range = TilingByJobContext(common.tokenNum, context.job.jobIndex, context.job.totalJobs, 1U);
-    LocalTensor<float> temp{TPosition::VECCALC, 32768, width};
+    LocalTensor<float> temp{TPosition::VECCALC, Layout::temp, width};
     GlobalTensor<bfloat16_t> source, output, shared;
     source.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(params.peermemInfo.combineSendPtr));
     output.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(params.y2GmAddr));
     shared.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(context.sharedOutput));
+    // EP16 preserves the default path's shared producer/consumer cache contract.
+    // Keep the historical EP8 opt-in unchanged.
+    if constexpr (SharedL2Bypass) shared.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
     SetFlag<HardEvent::V_MTE2>(EVENT_ID0);
     SetFlag<HardEvent::V_MTE2>(EVENT_ID1);
     SetFlag<HardEvent::MTE3_V>(EVENT_ID0);
@@ -49,32 +56,73 @@ __aicore__ inline void UnpermuteW8A8Pipelined(const TokenUnpermuteConfig& contex
     for (uint32_t item = 0; item < range.count; ++item) {
         const uint32_t token = range.start + item, slot = item & 1U;
         const auto outId = slot ? EVENT_ID1 : EVENT_ID0;
-        LocalTensor<float> sum{TPosition::VECCALC, 65536 + slot * 32768, width};
-        LocalTensor<bfloat16_t> result{TPosition::VECOUT, 131072 + slot * 16384, width};
-        for (uint32_t k = 0; k < 2U; ++k) {
-            const auto id = k ? EVENT_ID1 : EVENT_ID0;
-            LocalTensor<bfloat16_t> input{TPosition::VECIN, k * 16384, width};
-            WaitFlag<HardEvent::V_MTE2>(id);
-            DataCopy(input, source[(uint64_t(token) * common.topK + k) * common.tokenHiddenDim],
-                     common.tokenHiddenDim);
-            SetFlag<HardEvent::MTE2_V>(id);
-        }
-        WaitFlag<HardEvent::MTE3_V>(outId);
-        for (uint32_t k = 0; k < common.topK; ++k) {
-            const uint32_t inputSlot = k & 1U;
-            const auto id = inputSlot ? EVENT_ID1 : EVENT_ID0;
-            LocalTensor<bfloat16_t> input{TPosition::VECIN, inputSlot * 16384, width};
-            WaitFlag<HardEvent::MTE2_V>(id);
-            AccumulateW8A8RouteVF(reinterpret_cast<__ubuf__ float*>(sum.GetPhyAddr()),
-                                    reinterpret_cast<__ubuf__ bfloat16_t*>(input.GetPhyAddr()),
-                                    common.tokenHiddenDim, k == 0);
-            PipeBarrier<PIPE_V>();
-            SetFlag<HardEvent::V_MTE2>(id);
-            if (k + 2U < common.topK) {
+        LocalTensor<float> sum{TPosition::VECCALC, Layout::sums + slot * Layout::fp32Bytes, width};
+        LocalTensor<bfloat16_t> result{TPosition::VECOUT, Layout::outputs + slot * Layout::bf16Bytes, width};
+        if constexpr (Full8) {
+            for (uint32_t group = 0; group < Layout::eventSlots; ++group) {
+                const auto id = group ? EVENT_ID1 : EVENT_ID0;
                 WaitFlag<HardEvent::V_MTE2>(id);
-                DataCopy(input, source[(uint64_t(token) * common.topK + k + 2U) * common.tokenHiddenDim],
+                for (uint32_t route = 0; route < Layout::routesPerGroup; ++route) {
+                    const uint32_t k = group * Layout::routesPerGroup + route;
+                    LocalTensor<bfloat16_t> input{TPosition::VECIN, k * Layout::bf16Bytes, width};
+                    DataCopy(input, source[(uint64_t(token) * common.topK + k) * common.tokenHiddenDim],
+                             common.tokenHiddenDim);
+                }
+                // One ready publication covers four ordered MTE2 transfers.
+                SetFlag<HardEvent::MTE2_V>(id);
+            }
+        } else {
+            for (uint32_t k = 0; k < 2U; ++k) {
+                const auto id = k ? EVENT_ID1 : EVENT_ID0;
+                LocalTensor<bfloat16_t> input{TPosition::VECIN, k * Layout::bf16Bytes, width};
+                WaitFlag<HardEvent::V_MTE2>(id);
+                DataCopy(input, source[(uint64_t(token) * common.topK + k) * common.tokenHiddenDim],
                          common.tokenHiddenDim);
                 SetFlag<HardEvent::MTE2_V>(id);
+            }
+        }
+        WaitFlag<HardEvent::MTE3_V>(outId);
+        if constexpr (Full8) {
+            for (uint32_t group = 0; group < Layout::eventSlots; ++group) {
+                const auto id = group ? EVENT_ID1 : EVENT_ID0;
+                WaitFlag<HardEvent::MTE2_V>(id);
+                for (uint32_t route = 0; route < Layout::routesPerGroup; ++route) {
+                    const uint32_t k = group * Layout::routesPerGroup + route;
+                    LocalTensor<bfloat16_t> input{TPosition::VECIN, k * Layout::bf16Bytes, width};
+                    Cast(temp, input, RoundMode::CAST_NONE, common.tokenHiddenDim);
+                    PipeBarrier<PIPE_V>();
+                    AccumulateRoute<false>(sum, temp, common.tokenHiddenDim, k == 0);
+                    PipeBarrier<PIPE_V>();
+                }
+                // All four input last readers and temp's reader have retired.
+                SetFlag<HardEvent::V_MTE2>(id);
+            }
+        } else {
+            for (uint32_t k = 0; k < common.topK; ++k) {
+                const uint32_t inputSlot = k & 1U;
+                const auto id = inputSlot ? EVENT_ID1 : EVENT_ID0;
+                LocalTensor<bfloat16_t> input{TPosition::VECIN, inputSlot * Layout::bf16Bytes, width};
+                WaitFlag<HardEvent::MTE2_V>(id);
+                if constexpr (SharedL2Bypass) {
+                    // EP16 single-mechanism ablation: retain the ping-pong schedule,
+                    // but use the baseline Cast/accumulation primitives. The common
+                    // V fence below retires temp's last reader before its next use.
+                    Cast(temp, input, RoundMode::CAST_NONE, common.tokenHiddenDim);
+                    PipeBarrier<PIPE_V>();
+                    AccumulateRoute<false>(sum, temp, common.tokenHiddenDim, k == 0);
+                } else {
+                    AccumulateW8A8RouteVF(reinterpret_cast<__ubuf__ float*>(sum.GetPhyAddr()),
+                                            reinterpret_cast<__ubuf__ bfloat16_t*>(input.GetPhyAddr()),
+                                            common.tokenHiddenDim, k == 0);
+                }
+                PipeBarrier<PIPE_V>();
+                SetFlag<HardEvent::V_MTE2>(id);
+                if (k + 2U < common.topK) {
+                    WaitFlag<HardEvent::V_MTE2>(id);
+                    DataCopy(input, source[(uint64_t(token) * common.topK + k + 2U) * common.tokenHiddenDim],
+                             common.tokenHiddenDim);
+                    SetFlag<HardEvent::MTE2_V>(id);
+                }
             }
         }
         Cast(result, sum, RoundMode::CAST_RINT, common.tokenHiddenDim);
@@ -108,5 +156,19 @@ __aicore__ inline void UnpermuteW8A8Pipelined(const TokenUnpermuteConfig& contex
     WaitFlag<HardEvent::MTE3_V>(EVENT_ID0);
     WaitFlag<HardEvent::MTE3_V>(EVENT_ID1);
     PipeBarrier<PIPE_ALL>();
+}
+
+template <bool SharedL2Bypass = false>
+__aicore__ inline void UnpermuteW8A8Pipelined(const TokenUnpermuteConfig& context,
+                                             const MoeStageCommonConfig& common, const Params& params)
+{
+    if constexpr (g_coreType == AIC) return;
+    if constexpr (SharedL2Bypass) {
+        if (common.tokenHiddenDim == 7168 && common.topK == 8) {
+            UnpermuteW8A8PipelinedImpl<true, true>(context, common, params);
+            return;
+        }
+    }
+    UnpermuteW8A8PipelinedImpl<SharedL2Bypass, false>(context, common, params);
 }
 } // namespace MegaMoeImpl

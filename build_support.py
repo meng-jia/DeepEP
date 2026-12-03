@@ -306,7 +306,7 @@ def build_configuration(environment=None):
         "SCALE_K_BLOCKS": (2, 4, 8, 16), "WEIGHT_ORDER": tuple(range(9)), "FORWARD_ORDER": tuple(range(9)),
         "PERSISTENT_WGRAD": (0, 1), "WEIGHT_PREFETCH": (0, 1),
         "EP16_B7": (0, 1), "EP16_B7_TRANSPORT_MASK": tuple(range(-1, 32)),
-        "EP16_B7_DW1_OWNER_ROTATE": (0, 1),
+        "EP16_B7_DW1_OWNER_ROTATE": (0, 1), "EP16_B7_UNPERMUTE": (0, 1),
     }.items():
         value = env.get("DEEPEP_MEGAMOE_W8A8_" + name, str(choices[0]))
         if value not in {str(x) for x in choices}:
@@ -324,6 +324,9 @@ def build_configuration(environment=None):
                 any(w8a8_tuning[name] != value for name, value in b7.items())):
             raise RuntimeError("EP16_B7 requires exact B7 policy, other experiments off, and explicit "
                                "EP16_B7_TRANSPORT_MASK=0..31")
+    if w8a8_tuning["EP16_B7_UNPERMUTE"] and (
+            not w8a8_tuning["EP16_B7"] or w8a8_tuning["EP16_B7_TRANSPORT_MASK"] != 22):
+        raise RuntimeError("EP16_B7_UNPERMUTE requires exact EP16_B7 and transport mask 22")
     ep_gmm_fused = enabled("DEEPEP_BUILD_EP_GMM_FUSED", env)
     lineinfo = ep_gmm_fused and enabled("DEEPEP_LINEINFO", env)
     result = {"arch": "Ascend950", "python": sys.version, "machine": platform.machine()}

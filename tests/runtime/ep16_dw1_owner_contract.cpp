@@ -7,11 +7,18 @@
 #define __aicore__
 #include "experiments/megamoe/csrc/kernels/mega_moe/common/mega_moe_dw1_owner.hpp"
 #include "experiments/megamoe/csrc/w8a8_tuning_gate.hpp"
+#include "experiments/megamoe/csrc/kernels/mega_moe/common/mega_moe_w8a8_unpermute_layout.hpp"
 using MegaMoeTrainW8A8::Dw1OwnerResidue;
 using MegaMoeTrainW8A8::UseDw1OwnerRotation;
 
 int main()
 {
+    using Legacy = MegaMoeImpl::W8A8UnpermuteLayout;
+    using Full8 = MegaMoeImpl::W8A8UnpermuteFull8Layout;
+    static_assert(Legacy::bytes == 163840 && Legacy::width == 8192);
+    static_assert(Full8::bytes == 229376 && Full8::inputSlots == 8 && Full8::eventSlots == 2);
+    assert(deepep::megamoe::UseW8A8TrainingTuning(8, 4096, 7168, 2560, 8, 8, 22,
+                                                 10.0F, true, true, true, false, false));
     assert(UseDw1OwnerRotation(16, 4096, 7168, 2560, 8, 8, 32) == bool(EXPECT_ROTATE));
     std::array<uint32_t, 7> shape{16, 4096, 7168, 2560, 8, 8, 32};
     for (uint32_t field = 0; field < shape.size(); ++field) {
@@ -25,6 +32,15 @@ int main()
                                                   10.0F, shared, saved, replay, false, false);
     };
     assert(gate(16, 22, true, true, true) == bool(EXPECT_HOST));
+    std::array<uint32_t, 7> hostShape{16, 4096, 7168, 2560, 8, 8, 22};
+    for (uint32_t field = 0; field < hostShape.size(); ++field) {
+        auto other = hostShape;
+        ++other[field];
+        assert(!deepep::megamoe::UseW8A8Ep16B7Tuning(other[0], other[1], other[2], other[3],
+                   other[4], other[5], other[6], 10.0F, true, true, true, false, false));
+    }
+    assert(!deepep::megamoe::UseW8A8Ep16B7Tuning(16, 4096, 7168, 2560, 8, 8, 22,
+                                               9.0F, true, true, true, false, false));
     assert(!gate(16, 17, true, true, true));
     assert(!gate(8, 22, true, true, true));
     assert(!gate(16, 22, false, true, true));

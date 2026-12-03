@@ -9,11 +9,14 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = {"EP16_B7": 1, "EP16_B7_TRANSPORT_MASK": 22, "INDEPENDENT_SCALE": 1,
         "DATA_STAGES": 3, "SCALE_K_BLOCKS": 16, "WEIGHT_PREFETCH": 1,
         "PIPELINED_UNPERMUTE": 0, "WEIGHT_ORDER": 0, "FORWARD_ORDER": 0, "PERSISTENT_WGRAD": 0,
-        "EP16_B7_DW1_OWNER_ROTATE": 1}
+        "EP16_B7_DW1_OWNER_ROTATE": 1, "EP16_B7_UNPERMUTE": 0}
 
 
 @pytest.mark.parametrize("changes,rotate,host", [
-    ({}, 1, 1), ({"EP16_B7_DW1_OWNER_ROTATE": 0}, 0, 1),
+    ({}, 1, 1), ({"EP16_B7_UNPERMUTE": 1}, 1, 1),
+    ({"EP16_B7_UNPERMUTE": 1, "EP16_B7_DW1_OWNER_ROTATE": 0}, 0, 1),
+    ({"EP16_B7_UNPERMUTE": 1, "EP16_B7_DW1_OWNER_ROTATE": 0, "EP16_B7_TRANSPORT_MASK": 17}, 0, 0),
+    ({"EP16_B7_UNPERMUTE": 1, "EP16_B7_TRANSPORT_MASK": 17}, 0, 0), ({"EP16_B7_DW1_OWNER_ROTATE": 0}, 0, 1),
     ({"EP16_B7_DW1_OWNER_ROTATE": None}, 0, 1),
     ({"EP16_B7": 0}, 0, 0), ({"EP16_B7_TRANSPORT_MASK": 17}, 0, 0),
     ({"INDEPENDENT_SCALE": 0}, 0, 0), ({"DATA_STAGES": 2}, 0, 0),
@@ -36,7 +39,11 @@ def test_compiled_owner_contract(tmp_path, changes, rotate, host):
 
 
 @pytest.mark.parametrize("changes,accepted", [
-    ({}, True), ({"EP16_B7_DW1_OWNER_ROTATE": 0}, True),
+    ({}, True), ({"EP16_B7_UNPERMUTE": 1}, True),
+    ({"EP16_B7_UNPERMUTE": 1, "EP16_B7_DW1_OWNER_ROTATE": 0}, True),
+    ({"EP16_B7_UNPERMUTE": 1, "EP16_B7_TRANSPORT_MASK": 17}, False),
+    ({"EP16_B7_UNPERMUTE": 1, "EP16_B7_DW1_OWNER_ROTATE": 0, "EP16_B7_TRANSPORT_MASK": 17}, False),
+    ({"EP16_B7_UNPERMUTE": 2}, False), ({"EP16_B7_DW1_OWNER_ROTATE": 0}, True),
     ({"EP16_B7_DW1_OWNER_ROTATE": 2}, False), ({"EP16_B7": 0}, False),
     ({"EP16_B7_TRANSPORT_MASK": 17}, False), ({"INDEPENDENT_SCALE": 0}, False),
     ({"DATA_STAGES": 2}, False), ({"SCALE_K_BLOCKS": 8}, False),
@@ -61,5 +68,49 @@ def test_cmake_owner_policy(tmp_path, changes, accepted):
                              "-P", str(script)], capture_output=True, text=True)
     assert (result.returncode == 0) == accepted, result.stdout + result.stderr
     if accepted:
-        assert ("DEEPEP_MEGAMOE_W8A8_EP16_B7_DW1_OWNER_ROTATE=" +
-                str(definitions["EP16_B7_DW1_OWNER_ROTATE"])) in (tmp_path / "definitions.txt").read_text()
+        emitted = (tmp_path / "definitions.txt").read_text()
+        for name in ("EP16_B7_DW1_OWNER_ROTATE", "EP16_B7_UNPERMUTE"):
+            assert "DEEPEP_MEGAMOE_W8A8_" + name + "=" + str(definitions[name]) in emitted
+
+
+@pytest.mark.parametrize("option,value", [
+    ("EP16_B7", 0), ("INDEPENDENT_SCALE", 0), ("DATA_STAGES", 2),
+    ("SCALE_K_BLOCKS", 8), ("WEIGHT_PREFETCH", 0), ("PIPELINED_UNPERMUTE", 1),
+    ("WEIGHT_ORDER", 1), ("FORWARD_ORDER", 1), ("PERSISTENT_WGRAD", 1),
+])
+def test_compiled_full8_owner_rejects_mixed_recipe(tmp_path, option, value):
+    test_compiled_owner_contract(tmp_path, {"EP16_B7_UNPERMUTE": 1, option: value}, 0, 0)
+
+
+@pytest.mark.parametrize("option,value", [
+    ("EP16_B7", 0), ("INDEPENDENT_SCALE", 0), ("DATA_STAGES", 2),
+    ("SCALE_K_BLOCKS", 8), ("WEIGHT_PREFETCH", 0), ("PIPELINED_UNPERMUTE", 1),
+    ("WEIGHT_ORDER", 1), ("FORWARD_ORDER", 1), ("PERSISTENT_WGRAD", 1),
+])
+def test_cmake_full8_owner_rejects_mixed_recipe(tmp_path, option, value):
+    test_cmake_owner_policy(tmp_path, {"EP16_B7_UNPERMUTE": 1, option: value}, False)
+
+
+def test_cmake_full8_owner_baseline_image_has_no_opt_in_flags(tmp_path):
+    cmake = shutil.which("cmake")
+    if not cmake:
+        pytest.skip("CMake unavailable; baseline-image isolation contract NOT_RUN")
+    source = (ROOT / "experiments/megamoe/CMakeLists.txt").read_text()
+    block = source.split("set(baseline_device_flags ${megamoe_device_flags})", 1)[1].split(
+        "set(megamoe_entries", 1)[0]
+    script = tmp_path / "baseline.cmake"
+    script.write_text("set(megamoe_device_flags -DKEEP_ME=1 "
+                      "-DDEEPEP_MEGAMOE_W8A8_EP16_B7=1 "
+                      "-DDEEPEP_MEGAMOE_W8A8_EP16_B7_TRANSPORT_MASK=22 "
+                      "-DDEEPEP_MEGAMOE_W8A8_EP16_B7_DW1_OWNER_ROTATE=1 "
+                      "-DDEEPEP_MEGAMOE_W8A8_EP16_B7_UNPERMUTE=1)\n"
+                      "set(baseline_device_flags ${megamoe_device_flags})" + block +
+                      '\nfile(WRITE "' + (tmp_path / "flags.txt").as_posix() +
+                      '" "${baseline_device_flags}")\n')
+    subprocess.run([cmake, "-P", str(script)], check=True, capture_output=True, text=True)
+    flags = (tmp_path / "flags.txt").read_text().split(";")
+    assert "-DKEEP_ME=1" in flags
+    for name in ("EP16_B7_DW1_OWNER_ROTATE", "EP16_B7_UNPERMUTE"):
+        assert "-DDEEPEP_MEGAMOE_W8A8_" + name + "=0" in flags
+        assert "-DDEEPEP_MEGAMOE_W8A8_" + name + "=1" not in flags
+    assert not any("EP16_B7=1" in flag or "TRANSPORT_MASK=22" in flag for flag in flags)
