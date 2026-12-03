@@ -17,6 +17,10 @@ int main()
     using Full8 = MegaMoeImpl::W8A8UnpermuteFull8Layout;
     static_assert(Legacy::bytes == 163840 && Legacy::width == 8192);
     static_assert(Full8::bytes == 229376 && Full8::inputSlots == 8 && Full8::eventSlots == 2);
+    using Lookahead = MegaMoeImpl::W8A8UnpermuteLookaheadLayout;
+    static_assert(Lookahead::shared == Full8::bytes && Lookahead::bytes == 243712);
+    static_assert(Lookahead::temp == Full8::temp && Lookahead::sums == Full8::sums &&
+                  Lookahead::outputs == Full8::outputs);
     assert(deepep::megamoe::UseW8A8TrainingTuning(8, 4096, 7168, 2560, 8, 8, 22,
                                                  10.0F, true, true, true, false, false));
     assert(UseDw1OwnerRotation(16, 4096, 7168, 2560, 8, 8, 32) == bool(EXPECT_ROTATE));

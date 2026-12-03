@@ -1347,7 +1347,14 @@ __aicore__ inline void MegaMoeA8W8Wave<TemplateMegaMoeA8W8WaveTypeFunc>::Process
                     shared_ && shared_->mxW2.data && params_.workspaceInfo.savedRoutesPtr != nullptr &&
                     commonConfig_.sharedExpertNum == 0 && tokenUnpermuteConfig_.sharedOutput &&
                     tokenUnpermuteConfig_.sharedDownReady && tokenUnpermuteConfig_.sharedDownRows == GMM1_TILE_M) {
-                    UnpermuteW8A8Pipelined<true>(tokenUnpermuteConfig_, commonConfig_, params_);
+#if DEEPEP_MEGAMOE_W8A8_EP16_B7_DW1_OWNER_ROTATE
+                    if (blockNum_ == 32) {
+                        UnpermuteW8A8Pipelined<true, true>(tokenUnpermuteConfig_, commonConfig_, params_);
+                    } else
+#endif
+                    {
+                        UnpermuteW8A8Pipelined<true>(tokenUnpermuteConfig_, commonConfig_, params_);
+                    }
                 } else {
                     UnpermuteBufferConfig unpermuteBufferConfig = InitTokenUnpermuteBuffers();
                     UnpermuteTokens<CombineQuantMode, TopkWeightsType, TopkWeightsPrefetch, GMM1_TILE_M>(

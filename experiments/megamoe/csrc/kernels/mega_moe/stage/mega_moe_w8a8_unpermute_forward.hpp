@@ -28,15 +28,18 @@ __simd_vf__ inline void AccumulateW8A8RouteVF(__ubuf__ float* sum, __ubuf__ bflo
         }
     }
 }
-template <bool SharedL2Bypass, bool Full8>
+template <bool SharedL2Bypass, bool Full8, bool Lookahead = false>
 __aicore__ inline void UnpermuteW8A8PipelinedImpl(const TokenUnpermuteConfig& context,
                                              const MoeStageCommonConfig& common, const Params& params)
 {
     if constexpr (g_coreType == AIC) return;
     static_assert(!Full8 || SharedL2Bypass);
-    using Layout = typename std::conditional<Full8, W8A8UnpermuteFull8Layout, W8A8UnpermuteLayout>::type;
+    static_assert(!Lookahead || (Full8 && SharedL2Bypass));
+    using Full8Layout = typename std::conditional<Lookahead, W8A8UnpermuteLookaheadLayout,
+                                                  W8A8UnpermuteFull8Layout>::type;
+    using Layout = typename std::conditional<Full8, Full8Layout, W8A8UnpermuteLayout>::type;
     constexpr uint32_t width = Layout::width;
-    // Two legacy or eight full8 BF16 inputs, one FP32 conversion scratch,
+    // Two legacy or eight full8 route inputs (plus optional shared8), one FP32 scratch,
     // two FP32 sums and two BF16 outputs; retired routing scratch is not live.
     static_assert(Layout::bytes <= Catlass::Arch::Ascend950::UB_SIZE);
     const auto range = TilingByJobContext(common.tokenNum, context.job.jobIndex, context.job.totalJobs, 1U);
@@ -56,10 +59,16 @@ __aicore__ inline void UnpermuteW8A8PipelinedImpl(const TokenUnpermuteConfig& co
     for (uint32_t item = 0; item < range.count; ++item) {
         const uint32_t token = range.start + item, slot = item & 1U;
         const auto outId = slot ? EVENT_ID1 : EVENT_ID0;
+        const bool hasNext = item + 1U < range.count;
         LocalTensor<float> sum{TPosition::VECCALC, Layout::sums + slot * Layout::fp32Bytes, width};
         LocalTensor<bfloat16_t> result{TPosition::VECOUT, Layout::outputs + slot * Layout::bf16Bytes, width};
         if constexpr (Full8) {
             for (uint32_t group = 0; group < Layout::eventSlots; ++group) {
+                // Only the prologue loads its own prefix. Later prefixes were
+                // retired by the preceding token's shared MTE2_V0 wait.
+                if constexpr (Lookahead) {
+                    if (group == 0 && item != 0) continue;
+                }
                 const auto id = group ? EVENT_ID1 : EVENT_ID0;
                 WaitFlag<HardEvent::V_MTE2>(id);
                 for (uint32_t route = 0; route < Layout::routesPerGroup; ++route) {
@@ -85,7 +94,11 @@ __aicore__ inline void UnpermuteW8A8PipelinedImpl(const TokenUnpermuteConfig& co
         if constexpr (Full8) {
             for (uint32_t group = 0; group < Layout::eventSlots; ++group) {
                 const auto id = group ? EVENT_ID1 : EVENT_ID0;
-                WaitFlag<HardEvent::MTE2_V>(id);
+                if constexpr (Lookahead) {
+                    if (group != 0 || item == 0) WaitFlag<HardEvent::MTE2_V>(id);
+                } else {
+                    WaitFlag<HardEvent::MTE2_V>(id);
+                }
                 for (uint32_t route = 0; route < Layout::routesPerGroup; ++route) {
                     const uint32_t k = group * Layout::routesPerGroup + route;
                     LocalTensor<bfloat16_t> input{TPosition::VECIN, k * Layout::bf16Bytes, width};
@@ -96,6 +109,18 @@ __aicore__ inline void UnpermuteW8A8PipelinedImpl(const TokenUnpermuteConfig& co
                 }
                 // All four input last readers and temp's reader have retired.
                 SetFlag<HardEvent::V_MTE2>(id);
+                if constexpr (Lookahead) {
+                    if (group == 0 && hasNext) {
+                        WaitFlag<HardEvent::V_MTE2>(EVENT_ID0);
+                        for (uint32_t route = 0; route < Layout::routesPerGroup; ++route) {
+                            LocalTensor<bfloat16_t> input{TPosition::VECIN, route * Layout::bf16Bytes, width};
+                            DataCopy(input, source[(uint64_t(token + 1U) * common.topK + route) *
+                                                  common.tokenHiddenDim], common.tokenHiddenDim);
+                        }
+                        // No prefix ready publication here. The later shared
+                        // DMA plus MTE2_V0 retires this prefix in the same FIFO.
+                    }
+                }
             }
         } else {
             for (uint32_t k = 0; k < common.topK; ++k) {
@@ -133,9 +158,17 @@ __aicore__ inline void UnpermuteW8A8PipelinedImpl(const TokenUnpermuteConfig& co
                                        CeilDiv(common.tokenHiddenDim, 256U));
                 readyGroup = group;
             }
-            LocalTensor<bfloat16_t> input{TPosition::VECIN, 0, width};
-            WaitFlag<HardEvent::V_MTE2>(EVENT_ID0);
+            LocalTensor<bfloat16_t> input{TPosition::VECIN,
+                Lookahead ? W8A8UnpermuteLookaheadLayout::shared : 0, width};
+            if constexpr (Lookahead) {
+                // Nonfinal tokens already consumed this credit for the next
+                // prefix. Final tokens consume it only for their shared DMA.
+                if (!hasNext) WaitFlag<HardEvent::V_MTE2>(EVENT_ID0);
+            } else {
+                WaitFlag<HardEvent::V_MTE2>(EVENT_ID0);
+            }
             DataCopy(input, shared[uint64_t(token) * common.tokenHiddenDim], common.tokenHiddenDim);
+            // With lookahead this one wait also marks the next prefix ready.
             SyncFuncStatic<HardEvent::MTE2_V, EVENT_ID0>();
             PipeBarrier<PIPE_V>();
             Cast(sum, result, RoundMode::CAST_NONE, common.tokenHiddenDim);
@@ -144,7 +177,13 @@ __aicore__ inline void UnpermuteW8A8PipelinedImpl(const TokenUnpermuteConfig& co
             Add(sum, sum, temp, common.tokenHiddenDim);
             PipeBarrier<PIPE_V>();
             Cast(result, sum, RoundMode::CAST_RINT, common.tokenHiddenDim);
-            SetFlag<HardEvent::V_MTE2>(EVENT_ID0);
+            if constexpr (Lookahead) {
+                // Keep the next prefix live until its k3 last reader. Its
+                // credit return also follows this shared slot's last reader.
+                if (!hasNext) SetFlag<HardEvent::V_MTE2>(EVENT_ID0);
+            } else {
+                SetFlag<HardEvent::V_MTE2>(EVENT_ID0);
+            }
         }
         SetFlag<HardEvent::V_MTE3>(outId);
         WaitFlag<HardEvent::V_MTE3>(outId);
@@ -158,14 +197,15 @@ __aicore__ inline void UnpermuteW8A8PipelinedImpl(const TokenUnpermuteConfig& co
     PipeBarrier<PIPE_ALL>();
 }
 
-template <bool SharedL2Bypass = false>
+template <bool SharedL2Bypass = false, bool Lookahead = false>
 __aicore__ inline void UnpermuteW8A8Pipelined(const TokenUnpermuteConfig& context,
                                              const MoeStageCommonConfig& common, const Params& params)
 {
     if constexpr (g_coreType == AIC) return;
+    static_assert(!Lookahead || SharedL2Bypass);
     if constexpr (SharedL2Bypass) {
         if (common.tokenHiddenDim == 7168 && common.topK == 8) {
-            UnpermuteW8A8PipelinedImpl<true, true>(context, common, params);
+            UnpermuteW8A8PipelinedImpl<true, true, Lookahead>(context, common, params);
             return;
         }
     }

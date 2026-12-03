@@ -40,4 +40,13 @@ static_assert(W8A8UnpermuteFull8Layout::inputSlots ==
               W8A8UnpermuteFull8Layout::routesPerGroup * W8A8UnpermuteFull8Layout::eventSlots);
 static_assert(W8A8UnpermuteFull8Layout::bf16Bytes % 32 == 0);
 static_assert(W8A8UnpermuteFull8Layout::fp32Bytes % 32 == 0);
+// Keep every full8 view fixed; a dedicated ninth BF16 input lets the next
+// prefix remain live while the current shared result is consumed.
+struct W8A8UnpermuteLookaheadLayout : W8A8UnpermuteFull8Layout {
+    static constexpr uint32_t shared = W8A8UnpermuteFull8Layout::bytes;
+    static constexpr uint32_t bytes = shared + bf16Bytes;
+};
+static_assert(W8A8UnpermuteLookaheadLayout::shared == 229376);
+static_assert(W8A8UnpermuteLookaheadLayout::bytes == 243712);
+static_assert(W8A8UnpermuteLookaheadLayout::shared % 32 == 0);
 } // namespace MegaMoeImpl
