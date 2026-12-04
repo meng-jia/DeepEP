@@ -340,7 +340,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
         c10_npu::NPUCachingAllocator::recordStream(peers_.storage().data_ptr(), stream);
     }
     a.peers = address(peers_);
-    a.udmaStages = udma_stages;
+    a.udmaStages = W8A8BackwardKernelTransport(a.world, udma_stages);
     a.dispatchBf16 = dispatch_bf16;
     a.x = inputAddress(dy);
     a.packedP = inputAddress(packed_p);

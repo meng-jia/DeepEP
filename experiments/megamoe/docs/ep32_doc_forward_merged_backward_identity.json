@@ -16,5 +16,6 @@
   },
   "shared_files": {
     "experiments/megamoe/csrc/kernels/mega_moe/stage/mega_moe_shared_bf16.hpp": "6fc3d6dc563f044cd7ed34c0483e53d46356f4dcf3e59b85b1e8e54d305000a5"
-  }
+  },
+  "backward_kernel_mask": 22
 }

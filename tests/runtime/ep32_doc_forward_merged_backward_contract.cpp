@@ -6,6 +6,11 @@
 int main()
 {
     using namespace deepep::megamoe;
+    assert(W8A8BackwardKernelTransport(32,20)==22);
+    assert((W8A8BackwardKernelTransport(32,20)&28)==(20&28));
+    assert(W8A8BackwardKernelTransport(16,20)==20);
+    assert(W8A8BackwardKernelTransport(32,16)==16);
+    assert(W8A8BackwardKernelTransport(32,22)==22);
     assert(!UseW8A8TrainingTuning(32,4096,7168,2560,8,8,20,10,true,true,true,false,false));
     assert(UseW8A8BackwardTrainingTuning(32,4096,7168,2560,8,8,20,10,true,true,true,false,false));
     assert(UseW8A8BackwardTrainingTuning(32,4096,7168,2560,8,8,22,10,true,true,true,false,false));

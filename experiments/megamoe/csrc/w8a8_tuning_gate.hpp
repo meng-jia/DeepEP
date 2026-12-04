@@ -98,15 +98,20 @@ inline bool UseW8A8TrainingTuning(uint32_t world, uint32_t tokens, uint32_t hidd
            UseW8A8Ep32B7Tuning(world, tokens, hidden, ffn, topk, experts, transport, limit,
                               shared_mx, saved_mx, replay_x, bf16_dispatch, fp32_topk);
 }
-// EP32 composition: document forward uses MTE/MTE (low bits 0), while the
-// original mask22 backward uses UDMA/MTE/UDMA (high bits 20). Only normalize
-// the host selector; the kernel receives the real mask20 without alteration.
+// Forward retains requested mask20. Backward canonicalizes its unused forward
+// combine bit so both admission and the donor's whole-mask FIX gate see22.
+// Backward transport bits2/3/4 remain exactly UDMA/MTE/UDMA.
+inline uint32_t W8A8BackwardKernelTransport(uint32_t world, uint32_t transport)
+{
+    return world == 32 && transport == 20 ? 22 : transport;
+}
+
 inline bool UseW8A8BackwardTrainingTuning(uint32_t world, uint32_t tokens, uint32_t hidden, uint32_t ffn,
                                         uint32_t topk, uint32_t experts, uint32_t transport, float limit,
                                         bool shared_mx, bool saved_mx, bool replay_x, bool bf16_dispatch,
                                         bool fp32_topk)
 {
-    const uint32_t selector_transport = world == 32 && transport == 20 ? 22 : transport;
+    const uint32_t selector_transport = W8A8BackwardKernelTransport(world, transport);
     return UseW8A8TrainingTuning(world, tokens, hidden, ffn, topk, experts, selector_transport, limit,
                                  shared_mx, saved_mx, replay_x, bf16_dispatch, fp32_topk);
 }
