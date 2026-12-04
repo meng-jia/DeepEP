@@ -1337,40 +1337,6 @@ __aicore__ inline void MegaMoeA8W8Wave<TemplateMegaMoeA8W8WaveTypeFunc>::Process
         exceptionDump_.UpdateStage(MegaMoeImpl::Stage::UNPERMUTE);
         {
             MegaMoeTrainTimerFixedScope timer(trainingTimer_, MegaMoeTrainTimer::AIV_UNPERMUTE);
-#if (DEEPEP_MEGAMOE_W8A8_EP16_B7_UNPERMUTE && DEEPEP_MEGAMOE_W8A8_EP16_B7 && \
-     DEEPEP_MEGAMOE_W8A8_EP16_B7_TRANSPORT_MASK == 22) || \
-    (DEEPEP_MEGAMOE_W8A8_EP32_B7_UNPERMUTE && DEEPEP_MEGAMOE_W8A8_EP32_B7 && \
-     DEEPEP_MEGAMOE_W8A8_EP32_B7_TRANSPORT_MASK == 22)
-            if constexpr (TopkWeightsPrefetch && CombineQuantMode == COMBINE_NO_QUANT) {
-                // The host chooses this image only for the exact B7/mask22 contract.
-                // Retain a device shape guard and the baseline fallback for other paths.
-                if (params_.tilingData->bs == 4096 && k_ == 7168 && params_.tilingData->hiddenDim == 5120 &&
-                    params_.tilingData->topK == 8 &&
-                    ((DEEPEP_MEGAMOE_W8A8_EP16_B7_UNPERMUTE && DEEPEP_MEGAMOE_W8A8_EP16_B7 &&
-                      DEEPEP_MEGAMOE_W8A8_EP16_B7_TRANSPORT_MASK == 22 && worldSize_ == 16) ||
-                     (DEEPEP_MEGAMOE_W8A8_EP32_B7_UNPERMUTE && DEEPEP_MEGAMOE_W8A8_EP32_B7 &&
-                      DEEPEP_MEGAMOE_W8A8_EP32_B7_TRANSPORT_MASK == 22 && worldSize_ == 32)) &&
-                    moeExpertPerRank_ == 8 &&
-                    shared_ && shared_->mxW2.data && params_.workspaceInfo.savedRoutesPtr != nullptr &&
-                    commonConfig_.sharedExpertNum == 0 && tokenUnpermuteConfig_.sharedOutput &&
-                    tokenUnpermuteConfig_.sharedDownReady && tokenUnpermuteConfig_.sharedDownRows == GMM1_TILE_M) {
-#if DEEPEP_MEGAMOE_W8A8_EP16_B7_DW1_OWNER_ROTATE || DEEPEP_MEGAMOE_W8A8_EP32_B7_DW1_OWNER_ROTATE
-                    if (blockNum_ == 32 &&
-                        ((DEEPEP_MEGAMOE_W8A8_EP16_B7_DW1_OWNER_ROTATE && worldSize_ == 16) ||
-                         (DEEPEP_MEGAMOE_W8A8_EP32_B7_DW1_OWNER_ROTATE && worldSize_ == 32))) {
-                        UnpermuteW8A8Pipelined<true, true>(tokenUnpermuteConfig_, commonConfig_, params_);
-                    } else
-#endif
-                    {
-                        UnpermuteW8A8Pipelined<true>(tokenUnpermuteConfig_, commonConfig_, params_);
-                    }
-                } else {
-                    UnpermuteBufferConfig unpermuteBufferConfig = InitTokenUnpermuteBuffers();
-                    UnpermuteTokens<CombineQuantMode, TopkWeightsType, TopkWeightsPrefetch, GMM1_TILE_M>(
-                        tokenUnpermuteConfig_, commonConfig_, params_, tokenUnpermuteScratch_, unpermuteBufferConfig);
-                }
-            } else
-#endif
 #if DEEPEP_MEGAMOE_W8A8_PIPELINED_UNPERMUTE
             if constexpr (TopkWeightsPrefetch && CombineQuantMode == COMBINE_NO_QUANT) {
                 if (params_.tilingData->bs == 4096 && k_ == 7168 && params_.tilingData->hiddenDim == 5120 &&
