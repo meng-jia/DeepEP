@@ -2,9 +2,13 @@
 #include <cassert>
 #include <iostream>
 #include "w8a8_tuning_gate.hpp"
+#include "kernels/mega_moe/common/mega_moe_w8a8_unpermute_layout.hpp"
 
 int main()
 {
+    using Layout = MegaMoeImpl::W8A8UnpermuteLayout;
+    static_assert(Layout::temp == 32768 && Layout::sums == 65536 && Layout::outputs == 131072);
+    static_assert(Layout::bytes == 163840 && Layout::eventSlots == 2);
     using deepep::megamoe::UseW8A8Tuning;
     assert(UseW8A8Tuning(8, 4096, 7168, 2560, 8, 8, 22, 10, true, true, true, false, false));
     const unsigned baseline[] = {8, 4096, 7168, 2560, 8, 8, 22};
