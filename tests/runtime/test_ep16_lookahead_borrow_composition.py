@@ -14,8 +14,20 @@ def test_exact_forward_backward_component_identity_and_frozen_models():
     assert identity["backward_component"] == backward
     assert len(identity["production_files"]) == 6
     counts = {forward:0, backward:0}
+    # This descendant permits one explicitly pinned bulk-DMA source delta;
+    # the original composition identity remains an immutable parent record.
+    delta_file = ROOT / "experiments/megamoe/docs/ep16_uf_bulk_dma_source_identity.json"
+    delta = json.loads(delta_file.read_text()) if delta_file.exists() else None
+    if delta:
+        assert delta["parent"] == "4f1bddd46f5d8a3c51cb0edbd5da5f8265b3de2b"
+        assert delta["production_delta"]["path"] == "experiments/megamoe/csrc/kernels/mega_moe/stage/mega_moe_w8a8_unpermute_forward.hpp"
     for path, expected in identity["production_files"].items():
-        assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == expected["sha256"]
+        expected_hash = expected["sha256"]
+        if delta and path == delta["production_delta"]["path"]:
+            assert delta["production_delta"]["before_sha256"] == expected_hash
+            assert delta["production_delta"]["before_git_blob"] == expected["git_blob"]
+            expected_hash = delta["production_delta"]["after_sha256"]
+        assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == expected_hash
         counts[expected["component_commit"]] += 1
         assert len(expected["git_blob"]) == 40
     assert counts == {forward:3, backward:3}

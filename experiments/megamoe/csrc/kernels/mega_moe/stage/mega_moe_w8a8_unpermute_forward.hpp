@@ -71,13 +71,12 @@ __aicore__ inline void UnpermuteW8A8PipelinedImpl(const TokenUnpermuteConfig& co
                 }
                 const auto id = group ? EVENT_ID1 : EVENT_ID0;
                 WaitFlag<HardEvent::V_MTE2>(id);
-                for (uint32_t route = 0; route < Layout::routesPerGroup; ++route) {
-                    const uint32_t k = group * Layout::routesPerGroup + route;
-                    LocalTensor<bfloat16_t> input{TPosition::VECIN, k * Layout::bf16Bytes, width};
-                    DataCopy(input, source[(uint64_t(token) * common.topK + k) * common.tokenHiddenDim],
-                             common.tokenHiddenDim);
-                }
-                // One ready publication covers four ordered MTE2 transfers.
+                const uint32_t firstRoute = group * Layout::routesPerGroup;
+                LocalTensor<bfloat16_t> input{TPosition::VECIN, firstRoute * Layout::bf16Bytes,
+                                             Layout::routesPerGroup * width};
+                DataCopy(input, source[(uint64_t(token) * common.topK + firstRoute) * common.tokenHiddenDim],
+                         Layout::routesPerGroup * common.tokenHiddenDim);
+                // One ready publication covers the complete contiguous group.
                 SetFlag<HardEvent::MTE2_V>(id);
             }
         } else {
@@ -112,11 +111,9 @@ __aicore__ inline void UnpermuteW8A8PipelinedImpl(const TokenUnpermuteConfig& co
                 if constexpr (Lookahead) {
                     if (group == 0 && hasNext) {
                         WaitFlag<HardEvent::V_MTE2>(EVENT_ID0);
-                        for (uint32_t route = 0; route < Layout::routesPerGroup; ++route) {
-                            LocalTensor<bfloat16_t> input{TPosition::VECIN, route * Layout::bf16Bytes, width};
-                            DataCopy(input, source[(uint64_t(token + 1U) * common.topK + route) *
-                                                  common.tokenHiddenDim], common.tokenHiddenDim);
-                        }
+                        LocalTensor<bfloat16_t> input{TPosition::VECIN, 0, Layout::routesPerGroup * width};
+                        DataCopy(input, source[uint64_t(token + 1U) * common.topK * common.tokenHiddenDim],
+                                 Layout::routesPerGroup * common.tokenHiddenDim);
                         // No prefix ready publication here. The later shared
                         // DMA plus MTE2_V0 retires this prefix in the same FIFO.
                     }
