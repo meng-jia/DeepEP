@@ -1,5 +1,7 @@
 # EP32 document forward + 778ff64 backward
 
+[完整中文复现文档：固定源码、构建、四机启动、逐bit、原始trace与MFU复算](../../../docs/train-w8a8-notes/P1-EP32文档前向与778反向组合复现.md)
+
 Forward donor: train-w8a8@f016ea853bc5eebb5139773c6a91383d44454de8,
 P1-EP32 document blob 2ee9717f616d06f9464e308762275cf4890add56.
 Backward donor: perf/ep32-w8a8-merged@778ff6467f781fdd41e54f76f10ddbf2706c1acf.
