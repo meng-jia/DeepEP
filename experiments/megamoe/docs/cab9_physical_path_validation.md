@@ -21,6 +21,8 @@
 
 不改变 peer/owner、wave、Dispatch 16 行批、Combine 配额、归约顺序或完整 kernel 的并发安排来“修好”本轮结果。独立微基准用于隔离变量，其结果不能替代完整 kernel 验收。
 
+新版本支持运行时 `DEEPEP_MEGAMOE_LAUNCH_BARRIER=0/1`，默认0；本轮物理路径对照先固定该设置与每阶段实际状态，不能在慢/快节点间使用不同值。既有完整算子device采样会临时开启前置barrier，host采样临时关闭；这与整网的OFF/ON诊断是不同实验。微基准不新增逐peer barrier来改变原并发。只有完整整网的额外OFF/ON对照才切换此变量，并单列barrier和整步耗时。
+
 ### 固定消息：7392 字节/行，不是 7392 行
 
 有效 data+scale 载荷为 `7168 + 7168/32 = 7392 B/行`，16 行为 `118272 B`。保留这个载荷和 16 行批，并单列实际请求字节，不能把两者混写：两个冻结提交的 `CreateQuantProcessConfig` 在 `TopkWeightsPrefetch` 下还附加 `Align32(TopK × sizeof(float)) = 32 B/行`；该路径的源码预期 `wireBytes=7424 B/行`，16 行 `118784 B`。最终须用实际调用模板、tiling/布局和请求记录核对，不能靠截图文字确定 wire 字节。

@@ -648,6 +648,7 @@ def test_packaging_uses_cmake_capabilities_and_removes_old_library(
         configuration["megamoe"]["udma"] = True
     monkeypatch.setattr(build, "build_configuration", lambda: configuration)
     monkeypatch.setenv("CMAKE_BUILD_PARALLEL_LEVEL", "6")
+    monkeypatch.setenv("DEEPEP_MEGAMOE_LAUNCH_BARRIER", "1")
     ext = Extension("deep_ep._C", sources=[])
     command = build.CMakeBuild(Distribution({"ext_modules": [ext]}))
     command.ensure_finalized()
@@ -693,6 +694,7 @@ def test_packaging_uses_cmake_capabilities_and_removes_old_library(
     assert f"-DDEEPEP_MEGAMOE_TIMER={'ON' if timer else 'OFF'}" in calls[0]
     assert f"-DDEEPEP_MEGAMOE_BF16_FORWARD_SCHEDULE={schedule}" in calls[0]
     assert ("-DDEEPEP_MEGAMOE_UDMA=ON" in calls[0]) == beta
+    assert not any("LAUNCH_BARRIER" in arg for arg in calls[0])
     assert f"-Dpybind11_DIR={pybind11_cmake_dir}" in calls[0]
     assert calls[1][-2:] == ["--parallel", "6"]
     assert not (destination / "libdeepep_notify.so").exists()

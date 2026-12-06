@@ -4,7 +4,7 @@
 
 - PR：https://github.com/xixing-321/DeepEP/pull/24
 - 分支：`meng-jia/DeepEP:perf/ep64-dispatch-pair`
-- 本文固定的 kernel 实现提交：`bf9e3d454679897a6c6fdb1ef7b799ea4b38d983`；运行使用含本文加载检查修正的 PR head，并单独冻结实际 checkout SHA。下文检查 kernel 未变，不把文档及主机加载修正当成 kernel 变更。
+- 本文固定的设备 kernel 实现提交：`bf9e3d454679897a6c6fdb1ef7b799ea4b38d983`；运行使用含加载检查及运行时 launch-barrier 的 PR head，并单独冻结实际 checkout SHA。设备 kernel 目录保持不变；Host 发射、绑定及相应构建配置的窄范围变更需单独审查并归档，不能冒充原 native 产物。
 - 修改前基线：`7d0dbf56dc0a7c6ae4aff9f9c83523035daf56a1`
 - 本聊天已有验证：原机制的 13 项主机测试通过；本次加载修正新增 20 项无 SDK/device 的 mock 回归测试通过。本次修正的 Ascend 原生加载、设备逐 bit、性能、整模型及训练质量均为 **NOT_RUN**。用户另提供了原 PR24 的设备实验摘要，其完整原始收据尚待本聊天独立核验；不能把历史 MFU 当成本次修正的成绩。
 
@@ -21,7 +21,7 @@
 | 保持数值结果，验证真实调度变化 | 第 6 节逐 bit；第 8、9 节核对 trace 与门控 |
 | 验证 Dispatch 提前是否真正缩短完整前向 | 第 7、9 节重复对照，并检查 Combine 尾部和反向 |
 
-这里不包含 peer 提交错峰、owner 重分配、wave 大小调整或 Combine 配额 2→1。第 6–8 节是后续设备实验的操作说明，**本次仅修订文档和主机加载检查，不启动设备**。
+这里不包含 peer 提交错峰、owner 重分配、wave 大小调整或 Combine 配额 2→1。第 6–8 节是后续设备实验的操作说明；新增运行时 launch-barrier 用于独立诊断，**本次源码修订不启动设备**。
 
 ```bash
 export DEEPEP_MEGAMOE_W8A8_DISPATCH_PAIR=1
@@ -74,15 +74,24 @@ git -C "$DEEPEP_REPO" fetch origin refs/pull/24/head
 export PR24_SHA=$(git -C "$DEEPEP_REPO" rev-parse FETCH_HEAD)
 git -C "$DEEPEP_REPO" merge-base --is-ancestor "$PR24_IMPL_SHA" "$PR24_SHA"
 git -C "$DEEPEP_REPO" diff --exit-code "$PR24_IMPL_SHA" "$PR24_SHA" -- \
-    experiments/megamoe/csrc experiments/megamoe/CMakeLists.txt \
-    experiments/megamoe/scripts/build.sh
+    experiments/megamoe/csrc experiments/megamoe/scripts/build.sh \
+    ':(exclude)experiments/megamoe/csrc/bench_launch_barrier.hpp' \
+    ':(exclude)experiments/megamoe/csrc/bindings.cpp' \
+    ':(exclude)experiments/megamoe/csrc/forward.cpp' \
+    ':(exclude)experiments/megamoe/csrc/backward.cpp'
+git -C "$DEEPEP_REPO" diff "$PR24_IMPL_SHA" "$PR24_SHA" -- \
+    experiments/megamoe/csrc/bench_launch_barrier.hpp \
+    experiments/megamoe/csrc/bindings.cpp experiments/megamoe/csrc/forward.cpp \
+    experiments/megamoe/csrc/backward.cpp experiments/megamoe/CMakeLists.txt \
+    build_support.py experiments/megamoe/python/deep_ep_experimental/megamoe/api.py \
+    > "$PR24_ROOT/host-launch-review.patch"
 git -C "$DEEPEP_REPO" checkout --detach "$PR24_SHA"
 git -C "$DEEPEP_REPO" diff --quiet HEAD
 printf 'kernel_impl=%s\ncheckout=%s\n' "$PR24_IMPL_SHA" "$PR24_SHA" > "$PR24_ROOT/source-identity.txt"
 sha256sum "$DEEPEP_REPO/experiments/megamoe/scripts/run_p1_ep64.sh" >> "$PR24_ROOT/source-identity.txt"
 ```
 
-如果已有核验过的干净源码，直接设置上述变量并核验 SHA，不重复 clone。PR head 可能继续前进：只在准备时解析一次，将实际 `PR24_SHA` 及 launcher 哈希记入收据，并核对该 head 含下述身份检查且变更仅为文档/主机加载修正；八节点随后使用同一冻结 SHA。上述 kernel 差异检查失败时停止，另行冻结新实现与匹配基线。不要退回固定实现提交的旧 launcher，否则会绕过本次加载修正。
+如果已有核验过的干净源码，直接设置上述变量并核验 SHA，不重复 clone。PR head 可能继续前进：只在准备时解析一次，将实际 `PR24_SHA` 及 launcher 哈希记入收据，八节点随后使用同一冻结 SHA。上述检查要求设备 kernel 目录及其余 Host 实现未变；列出的四个 Host 文件、CMake/build-support 和 Python API 的既有配置一致性检查可因运行时 barrier 变更而不同，必须审查 `host-launch-review.patch`，确认只涉及默认关闭的入核 barrier 控制、绑定、状态一致性预检及旧构建选项移除。任一其他算法变更或上述检查失败都需另行冻结实现与匹配基线。不要退回固定实现提交的旧 launcher/native，否则会缺少本次身份检查和运行时接口。
 
 加载已有环境，例如以下路径仅在实际存在、与基线一致时使用。先核对 `set_env.sh` 的硬编码绝对路径；迁移的 CANN 可能仍引用旧目录。仅在确认旧路径与本次 SDK 是同一版本/同一产物后，在任务目录生成环境脚本副本修正路径并记录哈希，再加载该副本；不要修改共享 SDK 或升级 CANN 来绕过加载失败。加载后核对 `ASCEND_HOME_PATH`、`ASCEND_OPP_PATH`、`PATH`、`LD_LIBRARY_PATH` 的实际解析路径，不能只凭 `source` 退出码判定成功。
 
@@ -170,6 +179,7 @@ if sys.argv[1] not in ('0', '1') or bool(_C.w8a8_dispatch_pair) != bool(int(sys.
 if sys.argv[2] not in ('perf', 'timer') or bool(_C.timer_enabled) != (sys.argv[2] == 'timer'):
     raise RuntimeError('Wrong Timer setting')
 identity.update(pair=bool(_C.w8a8_dispatch_pair), timer=bool(_C.timer_enabled),
+                launch_barrier=bool(_C._get_bench_launch_barrier()),
                 torch=torch.__version__, torch_npu=torch_npu.__version__)
 print('P1_NATIVE_IDENTITY ' + json.dumps(identity, sort_keys=True))
 PY
@@ -217,7 +227,8 @@ if expected_pair not in ('0', '1') or bool(_C.w8a8_dispatch_pair) != bool(int(ex
     raise RuntimeError(f'Wrong dispatch_pair: {_C.w8a8_dispatch_pair}; expected {expected_pair}')
 if _C.timer_enabled:
     raise RuntimeError('Precision worker requires the perf wheel (Timer OFF)')
-identity.update(dispatch_pair=bool(_C.w8a8_dispatch_pair), timer_enabled=bool(_C.timer_enabled))
+identity.update(dispatch_pair=bool(_C.w8a8_dispatch_pair), timer_enabled=bool(_C.timer_enabled),
+                launch_barrier=bool(_C._get_bench_launch_barrier()))
 print('P1_NATIVE_IDENTITY ' + json.dumps(identity, sort_keys=True), flush=True)
 repo = pathlib.Path(os.environ['DEEPEP_REPO'])
 sys.path.append(str(repo))
@@ -237,6 +248,7 @@ export MASTER_ADDR='<node0通信IPv4>'
 export MASTER_PORT=29671
 export PREC_ID=precision-r01  # 新实验换 ID；同一实验八节点一致
 export P1_EXPECT_PAIR="$PAIR"  # 核对已安装的构建开关，不是运行时开启开关
+export DEEPEP_MEGAMOE_LAUNCH_BARRIER=0
 export HCCL_IF_IP="$LOCAL_IPV4" GLOO_SOCKET_IFNAME="$NET_IF"
 unset HCCL_SOCKET_IFNAME PYTHONPATH
 export PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1 OMP_NUM_THREADS=1
@@ -305,6 +317,7 @@ PY
 ```bash
 export P1_SHARED_DIR="$PR24_ROOT/pair$PAIR"
 export P1_EXPECT_PAIR="$PAIR"
+export DEEPEP_MEGAMOE_LAUNCH_BARRIER=0
 export P1_RUN_ID="pair${PAIR}-measure-r01"
 export P1_UDMA_MASK=12
 export P1_TRACE_RANKS=0,36,44,56
@@ -320,6 +333,12 @@ bash "$DEEPEP_REPO/experiments/megamoe/scripts/run_p1_ep64.sh" \
 3. **Timer**：timer wheel、warmup=0、loops=1，包含打点开/关结果一致性检查。
 
 公共脚本的 `P1_EXPECT_PAIR` 可省略；本 PR 对照显式设置为 `0/1`。设置其他值（含空串）会失败；设置后环境探针和每个 worker 都核对实际开关，所有 worker 都按 perf/timer 阶段核对 Timer，并输出 `P1_NATIVE_IDENTITY`（rank、模式、路径、SHA256）。这些运行时变量只校验产物，不能把 pair0 wheel 变成 pair1。
+
+入核 barrier 与 `DISPATCH_PAIR` 是两个独立开关：新版用默认关闭的 `DEEPEP_MEGAMOE_LAUNCH_BARRIER=0/1`，在 MegaMoE `_C` 导入时只读取一次。先重建新版 native；此后切换环境并启动新进程即可，旧 wheel 不会因设置该变量而生效。此流程 kernel/capture 的 `device` benchmark 临时开启 barrier、退出后恢复，Event 沿用环境初值；pair0/pair1 正式对照显式保持该初值为 `0`。独立整网 OFF/ON 诊断见[整网接入说明](../../../docs/train-w8a8-notes/MegaMoE-整网训练接入配置.md)，不能与 pair 开关同时改变后归因。
+
+barrier 在当前计算流调用 SHMEM `barrier_all_on_stream`，要求已初始化的同一 SHMEM 域全部 PE 与 EP 组匹配并同序参与；不保证精确同时入核，也不校准跨 rank 时钟。整网或调用级 step/Event 包含 barrier 等待，单融合 kernel Duration 排除独立 barrier。launcher 的身份行记录 `launch_barrier` 有效初值；旧 wheel 无 getter 时为 `null`，不能当作新版诊断支持。此开关不作为永久推荐训练默认值。
+
+该 barrier 覆盖 W8A8 训练和 BF16 Plan 前/反向（包括 BF16 `need_grad=False` 的 forward），不覆盖 W4A8/W8A8 推理入口。对应 `SymmBuffer` 将有效状态加入已有 `collective_check`，在 SHMEM 初始化前核对各 rank 一致，不新增 collective；构造之后的动态 setter 切换仍要求值和调用顺序一致。设备、图捕获与 PP 调度兼容性尚未由本次主机检查证明。
 
 `P1_TRACE_RANKS` 控制导出哪些 rank 的可视化，不减少 64 rank 原始 Timer 数据采集。需要全部 rank 的合并可视化可设置 `0-63`，但文件会明显增大。
 

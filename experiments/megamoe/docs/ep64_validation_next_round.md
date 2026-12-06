@@ -17,10 +17,20 @@
 全64rank关键路径或优化后的收益。因此**保留任何性能优化前都需要同组设备上的数值与性能对照**。
 另一任务是唯一设备提交者；本聊天整理方案、审查产物身份和复算结果，不另起设备运行或旧队列。
 
-PR24配对轮转继续默认关闭。本轮不修改kernel、wave、peer/owner、发送配额、K/TopK归约或舍入。
-本次代码修正的是复现入口：在测试脚本更改Python搜索路径之前预载并验证安装的wheel，防止pair0/1
+PR24配对轮转继续默认关闭。本轮不修改设备kernel、wave、peer/owner、发送配额、K/TopK归约或舍入。
+复现入口修正：在测试脚本更改Python搜索路径之前预载并验证安装的wheel，防止pair0/1
 混用源码目录的native产物；检查显式期望的开关和Timer身份，并记录实际库路径/哈希。
 这些修正用于获得可信对照，不宣称提升MFU。
+
+用户后续要求将算子前barrier改为运行时开关：新版使用 `DEEPEP_MEGAMOE_LAUNCH_BARRIER=0/1`，
+默认0，在native扩展导入时读取，去掉原编译宏门控。新版wheel构建一次后即可用同一产物做OFF/ON；
+旧wheel不会自动获得新能力。原设备kernel不变，改变的是host在发射前是否提交同流SHMEM barrier。
+详见[整网接入及barrier诊断](../../../docs/train-w8a8-notes/MegaMoE-整网训练接入配置.md)。
+
+整网先做同一输入、拓扑和并发配置的OFF/ON诊断，记录barrier、kernel和整步时间。kernel变短而
+整步不变可能只是把等待移到kernel外；不能称净收益。只对齐当前SHMEM通信域，不能校准跨rank时钟，
+也不消除慢路径。既有单算子 `--kernel-benchmark device` 会临时开启barrier、host模式临时关闭，
+退出后恢复原状态；收据必须记录采样阶段的实际值，不能仅记录环境变量。
 
 ## 使用与交付顺序
 
