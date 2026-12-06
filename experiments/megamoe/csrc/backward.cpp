@@ -9,6 +9,7 @@
 #include "check.hpp"
 #include "shmem.h"
 #include "kernels/mega_moe/common/mega_moe_w8a8_backward_params.hpp"
+#include "w8a8_dispatch_qp_plan.hpp"
 #include "kernels/mega_moe/common/mega_moe_w8a8_saved_layout.hpp"
 #include "host_utils.hpp"
 #include "kernel_launch.hpp"
@@ -195,7 +196,8 @@ int64_t w8a8_backward_buffer_size(int64_t world, int64_t experts, int64_t tokens
 
 W8A8BackwardPlan::W8A8BackwardPlan(uintptr_t address, int64_t bytes, int64_t max_tokens, int64_t hidden, int64_t ffn,
                                    int64_t topk, int64_t experts, int64_t world, const torch::Tensor& like,
-                                   uint64_t ffts, int64_t ranks_per_node)
+                                   uint64_t ffts, int64_t ranks_per_node,
+                                   const std::vector<int64_t>& dispatch_qp_weights)
     : platform_(GetPlatformInfo()),
       rank_(aclshmem_my_pe()),
       world_(world),
@@ -214,6 +216,24 @@ W8A8BackwardPlan::W8A8BackwardPlan(uintptr_t address, int64_t bytes, int64_t max
     TORCH_CHECK(rank_ < world_ && address && bytes >= required && ffn >= 256 && ffn <= 4096 && ffn % 128 == 0,
                 "Invalid W8A8 backward plan");
     CheckTensor(like, 2, "W8A8 input");
+    if (!dispatch_qp_weights.empty()) {
+#ifdef DEEPEP_MEGAMOE_UDMA
+        const uint32_t workers = platform_.aic;
+        TORCH_CHECK(ranks_per_node_ > 0 && ranks_per_node_ < world_ && world_ > workers &&
+                        dispatch_qp_weights.size() == workers,
+                    "dY Dispatch QP weights require multi-node Wave dispatch and one weight per QP");
+        for (auto weight : dispatch_qp_weights)
+            TORCH_CHECK(weight >= 1 && weight <= 255, "dY Dispatch QP weights must be in [1, 255]");
+        auto qp_plan = BuildDispatchQpPlan(dispatch_qp_weights);
+        if (!qp_plan.empty()) {
+            dispatch_qp_plan_ = torch::from_blob(qp_plan.data(),
+                                                {static_cast<int64_t>(qp_plan.size())}, torch::kInt32)
+                                    .to(like.device(), torch::kInt32);
+        }
+#else
+        TORCH_CHECK(false, "dY Dispatch QP weights require UDMA support");
+#endif
+    }
     auto* window = reinterpret_cast<void*>(address);
     const auto control = MegaMoeTrainW8A8::PeerLayout(world_, max_tokens_, hidden_, topk_, experts_, 1).xq;
     ASCEND_DEEPEP_CHECK_ACL(aclrtMemset(window, required, 0, control));
@@ -337,6 +357,14 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
     }
     a.peers = address(peers_);
     a.udmaStages = udma_stages;
+#ifdef DEEPEP_MEGAMOE_UDMA
+    if (dispatch_qp_plan_.defined() && !recompute && !dispatch_bf16 &&
+        (udma_stages & MegaMoeTransport::BackwardDispatch)) {
+        if (stream.unwrap() != peers_stream_)
+            c10_npu::NPUCachingAllocator::recordStream(dispatch_qp_plan_.storage().data_ptr(), stream);
+        a.dispatchQpPlan = address(dispatch_qp_plan_);
+    }
+#endif
     a.dispatchBf16 = dispatch_bf16;
     a.x = inputAddress(dy);
     a.packedP = inputAddress(packed_p);

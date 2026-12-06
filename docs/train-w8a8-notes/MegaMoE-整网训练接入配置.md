@@ -1,25 +1,21 @@
 # MegaMoE 整网训练接入配置
 
-整网训练使用含运行时 launch-barrier 接口的冻结源码。当前整网 kernel 候选位于 `meng-jia/DeepEP:perf/ep64-network-kernel`，直接基于 `train-w8a8` 的 `7d0dbf56`，不包含 PR24 Dispatch 双轮转。**编进 UDMA，设备打点设为 OFF，W8A8 B7 调优项用常规值；运行时启动对齐默认关闭。** 同一训练作业的所有节点使用同一个 wheel。旧 wheel 需要先重建并安装一次，此后 barrier OFF/ON 诊断只切换运行环境，不需要两份 wheel。
-
-新候选的 B00/F10/D01/C11 构建、独立环境及实际 core/pybind/device 身份核验见[整网候选 wheel 说明](../../experiments/megamoe/docs/ep64_network_wheel_usage.md)。下面为 B00 默认配置；两项 kernel 开关是构建选项，分别验证通过后才测试组合。原生编译和设备验证尚为 `NOT_RUN`。
+整网训练使用 `xixing-321/DeepEP` 的 `train-w8a8`。**编进 UDMA，测试启动对齐和设备打点设为 OFF，W8A8 B7 调优项用常规值。** 同一训练作业的所有节点使用同一个 wheel。
 
 ## 1. 构建正式 wheel
 
 在 Linux / Ascend 950 上，先激活整网实际使用的 Python ≥ 3.11、Torch 和 torch_npu 环境，再加载 **CANN 9.2.0**。
 
 ```bash
-git clone --no-checkout https://github.com/meng-jia/DeepEP.git
+git clone --branch train-w8a8 https://github.com/xixing-321/DeepEP.git
 cd DeepEP
-git fetch origin refs/heads/perf/ep64-network-kernel
-NET_SHA=$(git rev-parse FETCH_HEAD)
-git checkout --detach "$NET_SHA"
-printf '%s\n' "$NET_SHA"  # 核验含运行时接口并冻结实际 SHA；各节点使用同一提交
+git rev-parse HEAD  # 记录本次构建的提交
 source /path/to/cann/set_env.sh
 
 env \
   DEEPEP_BUILD_MEGAMOE=ON \
   DEEPEP_MEGAMOE_UDMA=ON \
+  DEEPEP_MEGAMOE_BENCH_LAUNCH_BARRIER=OFF \
   DEEPEP_MEGAMOE_TIMER=OFF \
   DEEPEP_MEGAMOE_TIMER_DETAIL=OFF \
   DEEPEP_MEGAMOE_BF16_FORWARD_SCHEDULE=0 \
@@ -31,13 +27,12 @@ env \
   DEEPEP_MEGAMOE_W8A8_PERSISTENT_WGRAD=0 \
   DEEPEP_MEGAMOE_W8A8_DATA_STAGES=2 \
   DEEPEP_MEGAMOE_W8A8_SCALE_K_BLOCKS=2 \
-  DEEPEP_MEGAMOE_W8A8_SHARED_ADD_VF=0 \
-  DEEPEP_MEGAMOE_W8A8_DX_MTE_PIPELINE=0 \
   PYTHON="$(command -v python)" \
   bash experiments/megamoe/scripts/build.sh
 ```
 
-- launch barrier 不再是编译选项，不写入构建配置身份。正常整网默认关闭；`DEEPEP_MEGAMOE_LAUNCH_BARRIER=1` 仅用于独立整网诊断，见第 4 节。旧 wheel 不会因为设置新变量而获得此功能。
+- `DEEPEP_MEGAMOE_BENCH_LAUNCH_BARRIER` 只供单算子测试 wheel 使用。整网沿用框架正常的流和调度，跳过 `--kernel-benchmark device` 的测试入口。
+- 需要在整网定位 BF16 或 W8A8 训练入核偏差时，启动前为所有 EP rank 设置 `DEEPEP_MEGAMOE_LAUNCH_BARRIER=1`，在前反向 kernel 发射前把 SHMEM barrier 加到同一计算流。此开关默认关闭，正式 wheel 可直接使用。启用时各 rank 必须按相同顺序调用算子。
 - `build.sh` 会构建并安装 `dist/build-*/ascend_deepep-*.whl`，以日志里的 `[BUILD] Installed` 为准。脚本默认开启 Timer，正式构建需按上面的命令显式设为 `OFF`。
 - 脚本按依赖锁准备 **SHMEM `89b76a2`** 和 **CATLASS `2b4bd7c`**。选择外部 SDK 时，`SHMEM_ROOT` 和 `CATLASS_ROOT` 指向同一锁定版本的依赖。训练进程统一加载 wheel 自带的 SHMEM。
 
@@ -47,7 +42,7 @@ env \
 
 ```bash
 python -I - <<'PY'
-import json, os
+import json
 from pathlib import Path
 
 import deep_ep
@@ -60,17 +55,13 @@ info = json.loads(Path(deep_ep.__file__).with_name('_build_info.json').read_text
 build = info['megamoe']
 
 assert build['enabled'] and build['udma']
-assert 'bench_launch_barrier' not in build and not build['timer'] and not build['timer_detail']
+assert not build['bench_launch_barrier'] and not build['timer'] and not build['timer_detail']
 assert str(build['bf16_forward_schedule']) == '0'
 assert str(build['w8a8_pipelined_unpermute']) == '0'
 assert all(value == (2 if name in ('DATA_STAGES', 'SCALE_K_BLOCKS') else 0)
            for name, value in build['w8a8_tuning'].items())
 assert hasattr(C, 'training_udma_qps')
-assert callable(C._set_bench_launch_barrier) and callable(C._get_bench_launch_barrier)
-assert not C.w8a8_shared_add_vf and not C.w8a8_dx_mte_pipeline  # 本节是 B00
-expected_barrier = os.environ.get('DEEPEP_MEGAMOE_LAUNCH_BARRIER', '0')
-assert expected_barrier in ('0', '1')
-assert C._get_bench_launch_barrier() == (expected_barrier == '1') and not C.timer_enabled
+assert not hasattr(C, '_set_bench_launch_barrier') and not C.timer_enabled
 assert (C.bf16_default_udma_stages, C.w8a8_default_udma_stages) == (19, 12)
 assert info['shmem']['revision'] == '89b76a211a5229c55f14b86c3f90499c56d98885'
 assert build['catlass'] == '2b4bd7cbf7e67ebab23d7d5a99d472c83f90d9a1'
@@ -79,7 +70,6 @@ print('MegaMoE:', C.__file__)
 print('Torch / torch_npu:', torch.__version__, torch_npu.__version__)
 print('SHMEM / CATLASS:', info['shmem']['revision'], build['catlass'])
 print('Training masks, BF16 / W8A8:', C.bf16_default_udma_stages, C.w8a8_default_udma_stages)
-print('Runtime launch barrier:', C._get_bench_launch_barrier())
 PY
 ```
 
@@ -94,7 +84,21 @@ PY
 
 以上是远端传输。`DEEPEP_MEGAMOE_UDMA=OFF` 的构建对应全 MTE。
 
-要复现已测的 P1 训练路径，使用下列运行参数。整网按模型实际 shape、保存策略和路由负载配容量。用户提供的非柜9 rank56 trace 只确认 E0–E3 有工作，不能据此排除 8 专家中 4 个为空；每卡 4 专家仅是工作假设。其源码 SHA、启动配置与原收据暂无，保持 `UNKNOWN`；下面 P1 的 8 专家配方不能代替该整网验证。
+### W8A8 反向 dY 跨机分流
+
+`SymmBuffer(backward_dispatch_qp_weights="auto")` 在 SHMEM 建链后自动读取本进程选中的物理 QP 路由，并为反向计划保留权重。只在已设置 `ranks_per_node`、EP 大于本地 QP 数、dY 走 UDMA、`gmm1_save_type="mxfp8"` 且 `dispatch_bf16=False` 时生效。同节点 dY 仍均分。
+
+在各节点启动训练进程前，给锁定版本的 SHMEM 配置本机独立日志目录。框架侧传 `"auto"` 即可，独立验证入口用 `--backward-dispatch-qp-weights auto`。
+
+```bash
+export SHMEM_LOG_LEVEL=INFO
+export SHMEM_LOG_TO_STDOUT=0
+export SHMEM_LOG_PATH="$(mktemp -d)"
+```
+
+自动模式按端口数估算平面相对带宽，再均分给使用该平面的 QP。因此端口数只能作为初始权重，实际吞吐仍需验证。缺少路由记录、同一 rank 的跨机 peer 映射不一致、权重全等或配置不适用时，该 rank 沿用原调度。开启 Python INFO 日志可查看本 rank 是否获得权重。也可以直接传入按物理 QP 编号排列的已核验权重，长度为 `training_udma_qps()`。省略参数时沿用原调度。
+
+要复现已测的 P1 训练路径，使用下列运行参数。整网按模型实际 shape、保存策略和路由负载配容量。
 
 | 项目 | BF16 | W8A8 |
 |---|---|---|
@@ -110,23 +114,3 @@ PY
 - W8A8 路由权重用 `prepare_w8a8_weights(w1, w2, weight_quant="2d")` 准备，通过 `prepared_weights=` 传给算子。框架可在同一权重版本内复用量化结果，参数更新后重新准备。
 
 构建与运行依据见 [MegaMoE README](../../experiments/megamoe/README.md) 和 [依赖锁](../../dependencies.lock.json)。
-
-## 4. 整网 OFF/ON 启动偏斜诊断
-
-`DEEPEP_MEGAMOE_LAUNCH_BARRIER` 默认 `0`，仅接受 `0/1`（空串或其他值报错），在 MegaMoE `_C` 导入时读取一次。必须在每个训练 worker 启动、导入 native 之前设置；已经运行的进程不会随环境变量修改自动切换。内部 `_set_bench_launch_barrier(bool)` 可临时覆盖且返回原值，`_get_bench_launch_barrier()` 返回当前有效值。单算子 benchmark 的 `device` 作用域开启、`host` 作用域关闭，退出后都恢复原状态；普通整网训练无需调用这两个内部接口。
-
-使用同一源码、wheel、拓扑、输入、并行组、seed 和训练配置，串行启动独立 OFF/ON 作业。先在全部节点设置下面一行，再用原整网启动命令启动 OFF 作业；全部退出并保留收据后，将值改为 `1`，换独立输出目录并启动 ON 作业：
-
-```bash
-export DEEPEP_MEGAMOE_LAUNCH_BARRIER=0  # OFF；第二次独立作业统一改为 1
-```
-
-ON 在 W8A8 训练和 BF16 Plan 前/反向融合 kernel 发射前，向当前计算流提交 SHMEM `barrier_all_on_stream`；包括 BF16 `need_grad=False` 的 forward，不覆盖 W4A8/W8A8 推理入口。同一已初始化 SHMEM 域内的全部 PE 必须参与、按相同调用顺序到达，且域成员必须与相应 EP 组匹配；仅修改部分 rank、遗漏反向或交错不一致的多组调用可能无法完成。不能把一个框架 process group 当作自动约束 SHMEM 域的条件。该同步减少前序提交和到达偏斜，不保证所有 rank 精确同时入核，也不做跨 rank 时钟校准。
-
-新版 BF16（包括 `need_grad=False`）与 W8A8 训练在构造 `SymmBuffer` 时，将 getter 返回的有效 `launch_barrier` 状态加入已有 `collective_check` 配置，在 SHMEM 初始化前核对各 rank 一致，不新增 collective。旧库没有 getter 时记为 `None`，不能据此宣称支持新环境变量。该预检只检查构造时状态；之后通过 setter 切换仍须全部参与 rank 保持一致的值和调用顺序。
-
-完整 step 时间和包住调用的 Event 区间包含该 barrier 及其等待；profiler 单独提取的融合 kernel Duration 不包含独立 barrier kernel。逐轮报告最慢 rank 的 step/Event、前向/反向融合 kernel、barrier 时长，以及数值/梯度检查；保留有效 runtime 状态、调用顺序、SHMEM/EP 组成员、原始 trace 与退出码。只见融合 kernel 变短，不能据此声称整步提升，也不能单凭 OFF/ON 差异归因硬件。没有校准时，各 rank trace 只支持各自时钟域内的判断。
-
-整网 MFU 的工作量必须是该模型实际每步的有效 FLOPs，分母为参与设备总峰值算力乘以同一窗口的整步时间；明确设备数、精度、tokens 和计时边界。MoE kernel 的有效 FLOPs/Duration、并发事件累计以及若干 kernel 时间之和不能代替整步口径。当前 trace 未提供完整 step 工作量和时延，整网 MFU 为 `UNKNOWN`。
-
-此开关用于诊断，并不作为永久推荐的整网训练配置。诊断结束后，常规作业恢复 `0` 或取消该变量，再启动新进程；整网数值、性能及训练质量仍需独立验证。当前主机测试不证明设备、图捕获或 PP 调度兼容性，这些范围均需单独验证。

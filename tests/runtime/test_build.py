@@ -154,7 +154,7 @@ def test_beta_never_silently_enabled(build, value):
     ("PIPELINED_UNPERMUTE", "yes"), ("INDEPENDENT_SCALE", "2"),
     ("DATA_STAGES", "4"), ("SCALE_K_BLOCKS", "3"),
     ("WEIGHT_ORDER", "9"), ("FORWARD_ORDER", "9"), ("WEIGHT_PREFETCH", "yes"), ("PERSISTENT_WGRAD", "-1"),
-    ("DX_MTE_PIPELINE", "2"), ("SHARED_ADD_VF", "2"),
+    ("SHARED_ADD_VF", "2"),
 ])
 def test_invalid_w8a8_candidate_rejected_before_sdk(build, option, value):
     name = "DEEPEP_MEGAMOE_W8A8_" + option
@@ -165,11 +165,10 @@ def test_invalid_w8a8_candidate_rejected_before_sdk(build, option, value):
 def test_w8a8_candidate_isolates_native_build_cache(build):
     baseline = {"megamoe": {"w8a8_pipelined_unpermute": "0", "w8a8_tuning": {
         "INDEPENDENT_SCALE": 0, "DATA_STAGES": 2, "SCALE_K_BLOCKS": 2,
-        "WEIGHT_ORDER": 0, "FORWARD_ORDER": 0, "WEIGHT_PREFETCH": 0, "PERSISTENT_WGRAD": 0}}}
+        "WEIGHT_ORDER": 0, "FORWARD_ORDER": 0, "WEIGHT_PREFETCH": 0, "PERSISTENT_WGRAD": 0, "SHARED_ADD_VF": 0}}}
     before = build.build_cache_key(baseline)
     for option, value in [("INDEPENDENT_SCALE", 1), ("DATA_STAGES", 3),
-                          ("SCALE_K_BLOCKS", 16), ("WEIGHT_ORDER", 8), ("FORWARD_ORDER", 4), ("WEIGHT_PREFETCH", 1), ("PERSISTENT_WGRAD", 1),
-                          ("DX_MTE_PIPELINE", 1), ("SHARED_ADD_VF", 1)]:
+                          ("SCALE_K_BLOCKS", 16), ("WEIGHT_ORDER", 8), ("FORWARD_ORDER", 4), ("WEIGHT_PREFETCH", 1), ("PERSISTENT_WGRAD", 1), ("SHARED_ADD_VF", 1)]:
         tuning = {**baseline["megamoe"]["w8a8_tuning"], option: value}
         changed = {"megamoe": {**baseline["megamoe"], "w8a8_tuning": tuning}}
         assert build.build_cache_key(changed) != before
@@ -649,7 +648,6 @@ def test_packaging_uses_cmake_capabilities_and_removes_old_library(
         configuration["megamoe"]["udma"] = True
     monkeypatch.setattr(build, "build_configuration", lambda: configuration)
     monkeypatch.setenv("CMAKE_BUILD_PARALLEL_LEVEL", "6")
-    monkeypatch.setenv("DEEPEP_MEGAMOE_LAUNCH_BARRIER", "1")
     ext = Extension("deep_ep._C", sources=[])
     command = build.CMakeBuild(Distribution({"ext_modules": [ext]}))
     command.ensure_finalized()
@@ -695,7 +693,6 @@ def test_packaging_uses_cmake_capabilities_and_removes_old_library(
     assert f"-DDEEPEP_MEGAMOE_TIMER={'ON' if timer else 'OFF'}" in calls[0]
     assert f"-DDEEPEP_MEGAMOE_BF16_FORWARD_SCHEDULE={schedule}" in calls[0]
     assert ("-DDEEPEP_MEGAMOE_UDMA=ON" in calls[0]) == beta
-    assert not any("LAUNCH_BARRIER" in arg for arg in calls[0])
     assert f"-Dpybind11_DIR={pybind11_cmake_dir}" in calls[0]
     assert calls[1][-2:] == ["--parallel", "6"]
     assert not (destination / "libdeepep_notify.so").exists()

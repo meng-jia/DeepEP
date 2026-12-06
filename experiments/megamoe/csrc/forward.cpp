@@ -484,7 +484,7 @@ ForwardResult BF16Plan::forward(torch::Tensor out, torch::Tensor x, torch::Tenso
     const auto stream = c10_npu::getCurrentNPUStream();
     auto ptr = [](const torch::Tensor& t) { return static_cast<uint8_t*>(t.data_ptr()); };
     const uint32_t block_dim = platform_.aic;
-    deepep::megamoe::bench::AlignLaunch(stream.stream());
+    deepep::megamoe::bench::AlignLaunch(stream.stream(), weight_before_gmm2_);
     if (timer.defined()) {
         mega_moe_bf16_forward_timer_kernel_do(block_dim, stream.stream(), ptr(context), ptr(x), ptr(topkIds),
                                               ptr(topkWeights), ptr(weight1), ptr(weight2), ptr(out),

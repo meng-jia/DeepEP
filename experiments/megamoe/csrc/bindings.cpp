@@ -3,7 +3,9 @@
 
 #include <torch/extension.h>
 #include "plan.hpp"
+#ifdef DEEPEP_MEGAMOE_BENCH_LAUNCH_BARRIER
 #include "bench_launch_barrier.hpp"
+#endif
 #include "shmem.h"
 #include "kernels/mega_moe/common/ascend_timer_v2.hpp"
 #include "kernels/mega_moe/common/mega_moe_constants.hpp"
@@ -13,16 +15,15 @@ namespace py = pybind11;
 
 PYBIND11_MODULE(_C, module)
 {
-    deepep::megamoe::bench::InitializeLaunchBarrierFromEnvironment();
+#ifdef DEEPEP_MEGAMOE_BENCH_LAUNCH_BARRIER
     module.def("_set_bench_launch_barrier", [](bool enabled) {
-        return deepep::megamoe::bench::SetLaunchBarrier(enabled);
+        return deepep::megamoe::bench::enabled.exchange(enabled, std::memory_order_relaxed);
     });
-    module.def("_get_bench_launch_barrier", &deepep::megamoe::bench::LaunchBarrierEnabled);
+#endif
     module.attr("api_protocol") = 12;
     module.attr("quantized_enabled") = true;
     module.attr("bf16_default_udma_stages") = MegaMoeTransport::kBF16Default;
     module.attr("w8a8_default_udma_stages") = MegaMoeTransport::kW8A8Default;
-    module.attr("w8a8_dx_mte_pipeline") = bool(DEEPEP_MEGAMOE_W8A8_DX_MTE_PIPELINE);
     module.attr("w8a8_shared_add_vf") = bool(DEEPEP_MEGAMOE_W8A8_SHARED_ADD_VF);
 #ifdef DEEPEP_MEGAMOE_UDMA
     module.def("training_udma_qps", [] { return deepep::megamoe::GetPlatformInfo().aic; });
@@ -83,10 +84,10 @@ PYBIND11_MODULE(_C, module)
                py::arg("experts"), py::arg("tokens"), py::arg("topk"), py::arg("hidden"), py::arg("replay") = false);
     py::class_<W8A8BackwardPlan>(module, "W8A8BackwardPlan")
         .def(py::init<uintptr_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, const torch::Tensor&,
-                      uint64_t, int64_t>(),
+                      uint64_t, int64_t, const std::vector<int64_t>&>(),
              py::arg("address"), py::arg("bytes"), py::arg("max_tokens"), py::arg("hidden"), py::arg("ffn"),
              py::arg("topk"), py::arg("experts"), py::arg("world"), py::arg("like"), py::arg("ffts"),
-             py::arg("ranks_per_node") = 0)
+             py::arg("ranks_per_node") = 0, py::arg("dispatch_qp_weights") = std::vector<int64_t>{})
         .def("backward", &W8A8BackwardPlan::backward, py::arg("dy"), py::arg("packed_p"), py::arg("dispatch"),
              py::arg("scales"), py::arg("maps"), py::arg("offsets"), py::arg("compressed"), py::arg("weight_pairs"),
              py::arg("limit"), py::arg("capture_timer"), py::arg("inputs") = StreamAllocations{},

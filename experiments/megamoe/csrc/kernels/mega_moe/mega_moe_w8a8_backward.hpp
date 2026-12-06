@@ -2,7 +2,6 @@
 // Native W8A8 backward consuming the forward Wave's canonical expert rows.
 // Cube uses MXFP8 throughout; BF16 vector arithmetic follows BF16 train.
 #pragma once
-#include "common/mega_moe_dx_mte_pipeline_policy.hpp"
 
 #include <type_traits>
 
@@ -230,7 +229,7 @@ private:
 #endif
     __aicore__ inline void RetireDxPut();
 #endif
-    __aicore__ inline void SendDxRows(uint32_t expert, uint32_t row, uint32_t rows);
+    __aicore__ inline void SendDxRows(uint32_t expert, uint32_t row, uint32_t rows, bool drain);
     __aicore__ inline void ComputeDp(uint32_t worker, uint32_t workers);
     __aicore__ inline void SendDpRows(uint32_t start, uint32_t rows, LocalTensor<float> sums);
     __aicore__ inline uint32_t RowFlagCount() const
