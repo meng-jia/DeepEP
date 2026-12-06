@@ -18,6 +18,42 @@ __aicore__ inline void FusedTrain::RetireDxPut()
 }
 #endif
 
+// Two rows in flight only within this peer run. The caller has consumed all
+// low-UB quantization inputs; route records start at 32 KiB and WQEs above it.
+// Event0/1 are private to this scope and fully consumed before returning.
+template <typename Slot>
+__aicore__ inline void SendDxMtePipelinedRows(__gm__ uint8_t* dst, __gm__ uint8_t* src,
+                                            uint32_t rowBytes, uint32_t first, uint32_t rows,
+                                            const Slot& targetSlot)
+{
+    if (rows == 0) return;
+    constexpr uint32_t slotBytes = MegaMoeDxMtePipeline::kSlotBytes;
+    GlobalTensor<uint8_t> source, target;
+    source.SetGlobalBuffer(src);
+    target.SetGlobalBuffer(dst);
+    source.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
+    target.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
+    LocalTensor<uint8_t> buffer{TPosition::VECIN, 0, 2 * slotBytes};
+    SyncFunc<HardEvent::S_MTE2>();
+    SyncFunc<HardEvent::V_MTE2>();
+    SyncFunc<HardEvent::MTE3_MTE2>();
+    for (uint32_t i = 0; i < rows; ++i) {
+        const uint32_t slot = i % 2;
+        const TEventID event = slot == 0 ? EVENT_ID0 : EVENT_ID1;
+        if (i >= 2) WaitFlag<HardEvent::MTE3_MTE2>(event);
+        auto local = buffer[slot * slotBytes];
+        DataCopyPad(local, source[uint64_t(first + i) * rowBytes],
+                    DataCopyExtParams{1, rowBytes, 0, 0, 0}, DataCopyPadExtParams<uint8_t>{false, 0, 0, 0});
+        SetFlag<HardEvent::MTE2_MTE3>(event);
+        WaitFlag<HardEvent::MTE2_MTE3>(event);
+        DataCopyPad(target[targetSlot(first + i) * rowBytes], local, DataCopyExtParams{1, rowBytes, 0, 0, 0});
+        SetFlag<HardEvent::MTE3_MTE2>(event);
+    }
+    WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
+    if (rows > 1) WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
+    SyncFunc<HardEvent::MTE3_S>();
+}
+
 __aicore__ inline void FusedTrain::SendDxRows(uint32_t expert, uint32_t row, uint32_t rows)
 {
     const uint32_t start = Begin(expert) + row;
@@ -51,9 +87,20 @@ __aicore__ inline void FusedTrain::SendDxRows(uint32_t expert, uint32_t row, uin
             const auto dst = Peer(target, peer.result);
             MegaMoeTrainTimerPassiveScope local(timer_, MegaMoeTrainTimer::AIV_BW_COMBINE, expert, row + first,
                                                 end - first, UINT32_MAX, 256, 256, 0, 0, target == a.rank ? 0x4232 : 0x4233, target);
-            for (uint32_t i = first; i < end; ++i)
-                Copy(reinterpret_cast<uint64_t>(dst) + slot(i) * rowBytes,
-                     reinterpret_cast<uint64_t>(src) + uint64_t(i) * rowBytes, rowBytes);
+#if DEEPEP_MEGAMOE_W8A8_DX_MTE_PIPELINE
+            const bool pipelined = target != a.rank && end - first >= 2 &&
+                MegaMoeDxMtePipeline::Enabled(a.world, a.tokens, a.hidden, a.ffn, a.topk, a.experts,
+                                             GetBlockNum(), a.saveMode == kSaveMxFp8, bool(a.shared.w1),
+                                             bool(a.replaySourceX), bool(a.dispatchBf16), a.udmaStages);
+            if (pipelined) {
+                SendDxMtePipelinedRows(dst, src, rowBytes, first, end - first, slot);
+            } else
+#endif
+            {
+                for (uint32_t i = first; i < end; ++i)
+                    Copy(reinterpret_cast<uint64_t>(dst) + slot(i) * rowBytes,
+                         reinterpret_cast<uint64_t>(src) + uint64_t(i) * rowBytes, rowBytes);
+            }
         }
         first = end;
     }

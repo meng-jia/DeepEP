@@ -28,7 +28,7 @@ if(NOT DEEPEP_MEGAMOE_W8A8_PIPELINED_UNPERMUTE MATCHES "^[01]$")
 endif()
 list(APPEND megamoe_definitions DEEPEP_MEGAMOE_W8A8_PIPELINED_UNPERMUTE=${DEEPEP_MEGAMOE_W8A8_PIPELINED_UNPERMUTE})
 # Experimental candidates are fingerprinted by build_support.py and remain off by default.
-foreach(item IN ITEMS INDEPENDENT_SCALE DATA_STAGES SCALE_K_BLOCKS WEIGHT_ORDER FORWARD_ORDER PERSISTENT_WGRAD WEIGHT_PREFETCH)
+foreach(item IN ITEMS INDEPENDENT_SCALE DATA_STAGES SCALE_K_BLOCKS WEIGHT_ORDER FORWARD_ORDER PERSISTENT_WGRAD WEIGHT_PREFETCH DX_MTE_PIPELINE SHARED_ADD_VF)
     if(item STREQUAL "DATA_STAGES" OR item STREQUAL "SCALE_K_BLOCKS")
         set(default_value "2")
     else()
@@ -124,8 +124,8 @@ if(api_header)
 endif()
 
 file(GLOB_RECURSE megamoe_headers CONFIGURE_DEPENDS "csrc/*.hpp" "${PROJECT_SOURCE_DIR}/csrc/kernels/common/*.hpp")
-# Compile the baseline with every experimental switch disabled. A second,
-# namespace-isolated W8A8 image is built only when a policy is requested.
+# Disable EP8 tuning in the normal image. EP64 opt-in candidates below have
+# their own gates; the namespace-isolated image is for the EP8 tuning policies.
 set(has_w8a8_tuning 0)
 if(DEEPEP_MEGAMOE_W8A8_PIPELINED_UNPERMUTE OR DEEPEP_MEGAMOE_W8A8_INDEPENDENT_SCALE OR
    DEEPEP_MEGAMOE_W8A8_WEIGHT_ORDER OR DEEPEP_MEGAMOE_W8A8_FORWARD_ORDER OR DEEPEP_MEGAMOE_W8A8_PERSISTENT_WGRAD)
@@ -139,6 +139,10 @@ foreach(item IN ITEMS PIPELINED_UNPERMUTE INDEPENDENT_SCALE WEIGHT_ORDER FORWARD
 endforeach()
 list(APPEND baseline_device_flags -DDEEPEP_MEGAMOE_W8A8_DATA_STAGES=2
     -DDEEPEP_MEGAMOE_W8A8_SCALE_K_BLOCKS=2)
+# EP64 candidates have their own shape guards and do not use the EP8 tuned gate.
+foreach(item IN ITEMS DX_MTE_PIPELINE SHARED_ADD_VF)
+    list(APPEND baseline_device_flags "-DDEEPEP_MEGAMOE_W8A8_${item}=${DEEPEP_MEGAMOE_W8A8_${item}}")
+endforeach()
 set(megamoe_entries mega_moe mega_moe_w8a8_backward)
 if(has_w8a8_tuning)
     list(APPEND megamoe_entries mega_moe_w8a8_forward_tuned mega_moe_w8a8_backward_tuned)
@@ -189,10 +193,6 @@ target_include_directories(megamoe_ext PRIVATE ${quantized_include_dirs} ${bf16_
 separate_arguments(torch_flags NATIVE_COMMAND "${TORCH_CXX_FLAGS}")
 target_compile_options(megamoe_ext PRIVATE ${torch_flags} -O2 -fstack-protector-strong)
 target_compile_definitions(megamoe_ext PRIVATE ${megamoe_definitions} ${bf16_definitions})
-option(DEEPEP_MEGAMOE_BENCH_LAUNCH_BARRIER "Build the training profiler device-entry barrier" OFF)
-if(DEEPEP_MEGAMOE_BENCH_LAUNCH_BARRIER)
-    target_compile_definitions(megamoe_ext PRIVATE DEEPEP_MEGAMOE_BENCH_LAUNCH_BARRIER=1)
-endif()
 target_link_libraries(megamoe_ext PRIVATE ${TORCH_LIBRARIES} "${TORCH_PYTHON_LIBRARY}"
     "${TORCH_NPU_LIBRARY}" megamoe_kernel shmem ascendcl ascend_runtime)
 target_link_directories(megamoe_ext PRIVATE "${ASCEND_HOME_PATH}/lib64")

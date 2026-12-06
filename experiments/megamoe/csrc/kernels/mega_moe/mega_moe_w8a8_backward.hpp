@@ -2,6 +2,7 @@
 // Native W8A8 backward consuming the forward Wave's canonical expert rows.
 // Cube uses MXFP8 throughout; BF16 vector arithmetic follows BF16 train.
 #pragma once
+#include "common/mega_moe_dx_mte_pipeline_policy.hpp"
 
 #include <type_traits>
 

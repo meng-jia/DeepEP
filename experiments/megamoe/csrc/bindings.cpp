@@ -3,9 +3,7 @@
 
 #include <torch/extension.h>
 #include "plan.hpp"
-#ifdef DEEPEP_MEGAMOE_BENCH_LAUNCH_BARRIER
 #include "bench_launch_barrier.hpp"
-#endif
 #include "shmem.h"
 #include "kernels/mega_moe/common/ascend_timer_v2.hpp"
 #include "kernels/mega_moe/common/mega_moe_constants.hpp"
@@ -15,15 +13,17 @@ namespace py = pybind11;
 
 PYBIND11_MODULE(_C, module)
 {
-#ifdef DEEPEP_MEGAMOE_BENCH_LAUNCH_BARRIER
+    deepep::megamoe::bench::InitializeLaunchBarrierFromEnvironment();
     module.def("_set_bench_launch_barrier", [](bool enabled) {
-        return deepep::megamoe::bench::enabled.exchange(enabled, std::memory_order_relaxed);
+        return deepep::megamoe::bench::SetLaunchBarrier(enabled);
     });
-#endif
+    module.def("_get_bench_launch_barrier", &deepep::megamoe::bench::LaunchBarrierEnabled);
     module.attr("api_protocol") = 12;
     module.attr("quantized_enabled") = true;
     module.attr("bf16_default_udma_stages") = MegaMoeTransport::kBF16Default;
     module.attr("w8a8_default_udma_stages") = MegaMoeTransport::kW8A8Default;
+    module.attr("w8a8_dx_mte_pipeline") = bool(DEEPEP_MEGAMOE_W8A8_DX_MTE_PIPELINE);
+    module.attr("w8a8_shared_add_vf") = bool(DEEPEP_MEGAMOE_W8A8_SHARED_ADD_VF);
 #ifdef DEEPEP_MEGAMOE_UDMA
     module.def("training_udma_qps", [] { return deepep::megamoe::GetPlatformInfo().aic; });
 #endif
