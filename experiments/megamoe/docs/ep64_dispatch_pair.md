@@ -5,6 +5,8 @@
 
 构建开关、64-rank逐bit对照、计时与原始trace导出命令见[PR24使用说明](ep64_dispatch_pair_usage.md)。
 
+后续离线整网 trace 分析与柜9物理路径对照见[下一轮执行与核验入口](ep64_validation_next_round.md)。两套系统的证据分开，设备仍由另一执行任务提交。
+
 ## 机制与适用范围
 
 保持每次 Dispatch 最多16行、每次 `send(false)` 最多2个M256行组：

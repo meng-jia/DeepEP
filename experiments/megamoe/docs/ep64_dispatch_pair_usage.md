@@ -4,9 +4,11 @@
 
 - PR：https://github.com/xixing-321/DeepEP/pull/24
 - 分支：`meng-jia/DeepEP:perf/ep64-dispatch-pair`
-- 本文固定的实现提交：`bf9e3d454679897a6c6fdb1ef7b799ea4b38d983`；后续文档提交不改变本次实验源码身份。
+- 本文固定的 kernel 实现提交：`bf9e3d454679897a6c6fdb1ef7b799ea4b38d983`；运行使用含本文加载检查修正的 PR head，并单独冻结实际 checkout SHA。下文检查 kernel 未变，不把文档及主机加载修正当成 kernel 变更。
 - 修改前基线：`7d0dbf56dc0a7c6ae4aff9f9c83523035daf56a1`
-- 已有验证：13 项主机测试通过。Ascend 原生编译、设备逐 bit、性能、整模型及训练质量均为 **NOT_RUN**。不能把历史 MFU 当成本 PR 成绩。
+- 本聊天已有验证：原机制的 13 项主机测试通过；本次加载修正新增 20 项无 SDK/device 的 mock 回归测试通过。本次修正的 Ascend 原生加载、设备逐 bit、性能、整模型及训练质量均为 **NOT_RUN**。用户另提供了原 PR24 的设备实验摘要，其完整原始收据尚待本聊天独立核验；不能把历史 MFU 当成本次修正的成绩。
+
+当前下一轮固定原算法、比较物理路径的任务见[执行与核验入口](ep64_validation_next_round.md)。该任务使用 pair0；下文 pair0/pair1 对照流程用于原 PR24 候选的独立验证，不自动恢复候选队列。
 
 ## 1. 开关是什么，改变了什么
 
@@ -19,7 +21,7 @@
 | 保持数值结果，验证真实调度变化 | 第 6 节逐 bit；第 8、9 节核对 trace 与门控 |
 | 验证 Dispatch 提前是否真正缩短完整前向 | 第 7、9 节重复对照，并检查 Combine 尾部和反向 |
 
-这里不包含 peer 提交错峰、owner 重分配、wave 大小调整或 Combine 配额 2→1。第 6–8 节是后续设备实验的操作说明，**本次仅发布文档，不启动设备**。
+这里不包含 peer 提交错峰、owner 重分配、wave 大小调整或 Combine 配额 2→1。第 6–8 节是后续设备实验的操作说明，**本次仅修订文档和主机加载检查，不启动设备**。
 
 ```bash
 export DEEPEP_MEGAMOE_W8A8_DISPATCH_PAIR=1
@@ -55,7 +57,7 @@ EP8、EP16、EP32 或不满足门控的调用沿用原顺序。EP64 不依赖旧
 
 ## 3. 环境与源码准备
 
-以下命令在 **Linux Ascend 构建/运行环境**执行，不是 Windows PowerShell。复用基线已验证的 CANN 9.2.0、Python 3.11 或以上、匹配的 torch/torch-npu、SHMEM 和 Catlass；不要为本次对照升级运行栈。构建入口使用仓库锁定依赖。
+以下命令在 **Linux Ascend 构建/运行环境**执行，不是 Windows PowerShell。复用基线已验证的 CANN 9.2.0、Python 3.11 或以上、匹配的 torch/torch-npu、SHMEM 和 Catlass；不要为本次对照升级运行栈。构建入口使用仓库锁定依赖。当前精度参考的 routed clipped SwiGLU 还依赖 `cann_ops_nn.clipped_swiglu`，`fsdpturbo-clipped` 共享激活依赖 `fsdp_turbo.ops.clipped_swiglu`；仅能导入 torch/torch_npu 不代表依赖齐备，应复用基线对应包及其 native 依赖。
 
 八节点必须能访问同一个共享目录，源代码路径也需一致；先核对整组资源、通信网络和环境一致性。本文不提供停止其他作业的命令。
 
@@ -65,27 +67,42 @@ EP8、EP16、EP32 或不满足门控的调用沿用原顺序。EP64 不依赖旧
 set -euo pipefail
 export PR24_ROOT="/mnt/share/$USER/pr24-bf9e3d4"
 export DEEPEP_REPO="$PR24_ROOT/source"
-export PR24_SHA=bf9e3d454679897a6c6fdb1ef7b799ea4b38d983
+export PR24_IMPL_SHA=bf9e3d454679897a6c6fdb1ef7b799ea4b38d983
 mkdir -p "$PR24_ROOT"
 git clone --no-checkout https://github.com/xixing-321/DeepEP.git "$DEEPEP_REPO"
 git -C "$DEEPEP_REPO" fetch origin refs/pull/24/head
-git -C "$DEEPEP_REPO" cat-file -e "$PR24_SHA^{commit}"
-git -C "$DEEPEP_REPO" merge-base --is-ancestor "$PR24_SHA" FETCH_HEAD
+export PR24_SHA=$(git -C "$DEEPEP_REPO" rev-parse FETCH_HEAD)
+git -C "$DEEPEP_REPO" merge-base --is-ancestor "$PR24_IMPL_SHA" "$PR24_SHA"
+git -C "$DEEPEP_REPO" diff --exit-code "$PR24_IMPL_SHA" "$PR24_SHA" -- \
+    experiments/megamoe/csrc experiments/megamoe/CMakeLists.txt \
+    experiments/megamoe/scripts/build.sh
 git -C "$DEEPEP_REPO" checkout --detach "$PR24_SHA"
 git -C "$DEEPEP_REPO" diff --quiet HEAD
+printf 'kernel_impl=%s\ncheckout=%s\n' "$PR24_IMPL_SHA" "$PR24_SHA" > "$PR24_ROOT/source-identity.txt"
+sha256sum "$DEEPEP_REPO/experiments/megamoe/scripts/run_p1_ep64.sh" >> "$PR24_ROOT/source-identity.txt"
 ```
 
-如果已有这个提交的干净源码，直接设置上述变量并核验 SHA，不重复 clone。上述命令允许 PR 在固定实现提交之上增加文档，但始终 checkout `PR24_SHA`，不自动使用最新 PR head。若要评价后续实现变更，应另行冻结源码、产物与匹配基线。
+如果已有核验过的干净源码，直接设置上述变量并核验 SHA，不重复 clone。PR head 可能继续前进：只在准备时解析一次，将实际 `PR24_SHA` 及 launcher 哈希记入收据，并核对该 head 含下述身份检查且变更仅为文档/主机加载修正；八节点随后使用同一冻结 SHA。上述 kernel 差异检查失败时停止，另行冻结新实现与匹配基线。不要退回固定实现提交的旧 launcher，否则会绕过本次加载修正。
 
-加载已有环境，例如以下路径仅在实际存在、与基线一致时使用：
+加载已有环境，例如以下路径仅在实际存在、与基线一致时使用。先核对 `set_env.sh` 的硬编码绝对路径；迁移的 CANN 可能仍引用旧目录。仅在确认旧路径与本次 SDK 是同一版本/同一产物后，在任务目录生成环境脚本副本修正路径并记录哈希，再加载该副本；不要修改共享 SDK 或升级 CANN 来绕过加载失败。加载后核对 `ASCEND_HOME_PATH`、`ASCEND_OPP_PATH`、`PATH`、`LD_LIBRARY_PATH` 的实际解析路径，不能只凭 `source` 退出码判定成功。
 
 ```bash
 source /mnt/share/cann/9.2.0/cann-9.2.0/set_env.sh
 export PYTHON=/mnt/share/envs/dxz_llm/bin/python
-"$PYTHON" -c 'import sys,torch,torch_npu; print(sys.version); print(torch.__version__,torch_npu.__version__)'
+"$PYTHON" - <<'PY'
+import hashlib, pathlib, sys
+import torch, torch_npu, cann_ops_nn, fsdp_turbo
+from cann_ops_nn import clipped_swiglu as routed_clipped_swiglu
+from fsdp_turbo.ops.clipped_swiglu import clipped_swiglu as shared_clipped_swiglu
+assert callable(routed_clipped_swiglu) and callable(shared_clipped_swiglu)
+print(sys.version, torch.__version__, torch_npu.__version__)
+for module in (torch, torch_npu, cann_ops_nn, fsdp_turbo):
+    path = pathlib.Path(module.__file__).resolve()
+    print(module.__name__, path, hashlib.sha256(path.read_bytes()).hexdigest())
+PY
 ```
 
-每台运行节点都需要设置同样的 `PR24_ROOT`、`DEEPEP_REPO`、`PR24_SHA`、`PYTHON`，并加载同一 CANN 环境。
+每台运行节点都需要设置同样的 `PR24_ROOT`、`DEEPEP_REPO`、`PR24_IMPL_SHA`、`PR24_SHA`、`PYTHON`，并加载同一 CANN 环境。包入口哈希是身份线索，仍需保留基线依赖版本与 native 产物收据。
 
 ## 4. 分别构建关闭版和开启版
 
@@ -125,22 +142,42 @@ for mode in perf timer; do
         "$wheel_root/$mode/$(cat "$wheel_root/$mode/wheel.txt")"
     (cd "$CHECK_ROOT"; env -u PYTHONPATH PYTHONNOUSERSITE=1 \
         "$envdir/bin/python" - "$PAIR" "$mode" <<'PY'
-import hashlib, pathlib, sys
+import hashlib, json, pathlib, sys
 import torch, torch_npu
+import deep_ep
+from deep_ep._native import require_native
+core = require_native('PR24 identity probe')
 from deep_ep_experimental.megamoe import _C
-so = pathlib.Path(_C.__file__).resolve()
-assert so.is_relative_to(pathlib.Path(sys.prefix).resolve()), so
-assert bool(_C.w8a8_dispatch_pair) == bool(int(sys.argv[1]))
-assert bool(_C.timer_enabled) == (sys.argv[2] == 'timer')
-print(dict(pair=bool(_C.w8a8_dispatch_pair), timer=bool(_C.timer_enabled),
-           so=str(so), sha256=hashlib.sha256(so.read_bytes()).hexdigest(),
-           torch=torch.__version__, torch_npu=torch_npu.__version__))
+identity = {}
+for name, module in (('deep_ep', deep_ep), ('core', core), ('megamoe', _C)):
+    path = pathlib.Path(module.__file__).resolve()
+    if not path.is_relative_to(pathlib.Path(sys.prefix).resolve()):
+        raise RuntimeError(f'Wrong installed {name}: {path}; prefix={sys.prefix}')
+    identity[name] = dict(path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+kernel = pathlib.Path(_C.__file__).resolve().with_name('libmegamoe_kernel.so').resolve()
+mapped = set()
+for line in pathlib.Path('/proc/self/maps').read_text().splitlines():
+    fields = line.split(maxsplit=5)
+    if len(fields) == 6 and pathlib.Path(fields[5].removesuffix(' (deleted)')).name == kernel.name:
+        if fields[5].endswith(' (deleted)'):
+            raise RuntimeError('Loaded MegaMoE kernel has been deleted')
+        mapped.add(pathlib.Path(fields[5]).resolve())
+if mapped != {kernel} or not kernel.is_relative_to(pathlib.Path(sys.prefix).resolve()):
+    raise RuntimeError(f'Wrong loaded MegaMoE kernel: {mapped}; expected {kernel}')
+identity['megamoe_kernel'] = dict(path=str(kernel), sha256=hashlib.sha256(kernel.read_bytes()).hexdigest())
+if sys.argv[1] not in ('0', '1') or bool(_C.w8a8_dispatch_pair) != bool(int(sys.argv[1])):
+    raise RuntimeError('Wrong dispatch_pair')
+if sys.argv[2] not in ('perf', 'timer') or bool(_C.timer_enabled) != (sys.argv[2] == 'timer'):
+    raise RuntimeError('Wrong Timer setting')
+identity.update(pair=bool(_C.w8a8_dispatch_pair), timer=bool(_C.timer_enabled),
+                torch=torch.__version__, torch_npu=torch_npu.__version__)
+print('P1_NATIVE_IDENTITY ' + json.dumps(identity, sort_keys=True))
 PY
     ) | tee "$CHECK_ROOT/$mode-identity.txt"
 done
 ```
 
-把八节点身份输出复制到本次运行证据目录。脚本的默认通信 mask 不替代本实验显式指定的 mask12。
+必须先调用 `require_native`，由 core 校验并预载 wheel 内的 SHMEM，再导入 MegaMoE `_C`。还需核对 `/proc/self/maps` 中实际加载的 `libmegamoe_kernel.so` 是同一 wheel 内的设备库并记录哈希，仅记录 pybind `_C` 不足以确认设备代码身份。把八节点身份输出复制到本次运行证据目录。脚本的默认通信 mask 不替代本实验显式指定的 mask12。
 
 ## 6. 先做开关 0/1 的 64-rank 逐 bit 对照
 
@@ -151,14 +188,44 @@ done
 ```bash
 mkdir -p "$PR24_ROOT/tools"
 cat > "$PR24_ROOT/tools/worker.py" <<'PY'
-import os, pathlib, runpy, sys
+import hashlib, json, os, pathlib, runpy, sys
 import torch_npu
 assert (os.environ['WORLD_SIZE'], os.environ['LOCAL_WORLD_SIZE']) == ('64', '8')
+import deep_ep
+from deep_ep._native import require_native
+core = require_native('PR24 precision worker preload')
+from deep_ep_experimental.megamoe import _C
+identity = dict(rank=os.environ['RANK'], prefix=sys.prefix)
+for name, module in (('deep_ep', deep_ep), ('core', core), ('megamoe', _C)):
+    path = pathlib.Path(module.__file__).resolve()
+    if not path.is_relative_to(pathlib.Path(sys.prefix).resolve()):
+        raise RuntimeError(f'Wrong installed {name}: {path}; prefix={sys.prefix}')
+    identity[name] = dict(path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+kernel = pathlib.Path(_C.__file__).resolve().with_name('libmegamoe_kernel.so').resolve()
+mapped = set()
+for line in pathlib.Path('/proc/self/maps').read_text().splitlines():
+    fields = line.split(maxsplit=5)
+    if len(fields) == 6 and pathlib.Path(fields[5].removesuffix(' (deleted)')).name == kernel.name:
+        if fields[5].endswith(' (deleted)'):
+            raise RuntimeError('Loaded MegaMoE kernel has been deleted')
+        mapped.add(pathlib.Path(fields[5]).resolve())
+if mapped != {kernel} or not kernel.is_relative_to(pathlib.Path(sys.prefix).resolve()):
+    raise RuntimeError(f'Wrong loaded MegaMoE kernel: {mapped}; expected {kernel}')
+identity['megamoe_kernel'] = dict(path=str(kernel), sha256=hashlib.sha256(kernel.read_bytes()).hexdigest())
+expected_pair = os.environ['P1_EXPECT_PAIR']
+if expected_pair not in ('0', '1') or bool(_C.w8a8_dispatch_pair) != bool(int(expected_pair)):
+    raise RuntimeError(f'Wrong dispatch_pair: {_C.w8a8_dispatch_pair}; expected {expected_pair}')
+if _C.timer_enabled:
+    raise RuntimeError('Precision worker requires the perf wheel (Timer OFF)')
+identity.update(dispatch_pair=bool(_C.w8a8_dispatch_pair), timer_enabled=bool(_C.timer_enabled))
+print('P1_NATIVE_IDENTITY ' + json.dumps(identity, sort_keys=True), flush=True)
 repo = pathlib.Path(os.environ['DEEPEP_REPO'])
 sys.path.append(str(repo))
 runpy.run_path(str(repo/'experiments/megamoe/tests/w8a8/run_training.py'), run_name='__main__')
 PY
 ```
+
+worker 必须在添加源码路径和 `runpy` 之前预载并核验 wheel 的 `deep_ep`、core 和 MegaMoE；`run_training.py` 自己会将源码目录插到 `sys.path` 首位，仅在外层使用 `append` 仍可能加载源码 core。
 
 每节点设置各自的 `NODE_RANK=0..7`、`LOCAL_IPV4`、`NET_IF`；所有节点使用同一个 node0 的 `MASTER_ADDR`、端口和 `PREC_ID`。下面占位符必须替换成真实通信网络参数。端口及紧邻端口都需空闲、可达。
 
@@ -169,6 +236,7 @@ export NET_IF='<该IPv4对应网卡>'
 export MASTER_ADDR='<node0通信IPv4>'
 export MASTER_PORT=29671
 export PREC_ID=precision-r01  # 新实验换 ID；同一实验八节点一致
+export P1_EXPECT_PAIR="$PAIR"  # 核对已安装的构建开关，不是运行时开启开关
 export HCCL_IF_IP="$LOCAL_IPV4" GLOO_SOCKET_IFNAME="$NET_IF"
 unset HCCL_SOCKET_IFNAME PYTHONPATH
 export PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1 OMP_NUM_THREADS=1
@@ -236,6 +304,7 @@ PY
 
 ```bash
 export P1_SHARED_DIR="$PR24_ROOT/pair$PAIR"
+export P1_EXPECT_PAIR="$PAIR"
 export P1_RUN_ID="pair${PAIR}-measure-r01"
 export P1_UDMA_MASK=12
 export P1_TRACE_RANKS=0,36,44,56
@@ -249,6 +318,8 @@ bash "$DEEPEP_REPO/experiments/megamoe/scripts/run_p1_ep64.sh" \
 1. **Kernel**：perf wheel、warmup=2、loops=12。
 2. **Event**：perf wheel、microbatches=3、warmup=2、loops=4，共 12 个样本。
 3. **Timer**：timer wheel、warmup=0、loops=1，包含打点开/关结果一致性检查。
+
+公共脚本的 `P1_EXPECT_PAIR` 可省略；本 PR 对照显式设置为 `0/1`。设置其他值（含空串）会失败；设置后环境探针和每个 worker 都核对实际开关，所有 worker 都按 perf/timer 阶段核对 Timer，并输出 `P1_NATIVE_IDENTITY`（rank、模式、路径、SHA256）。这些运行时变量只校验产物，不能把 pair0 wheel 变成 pair1。
 
 `P1_TRACE_RANKS` 控制导出哪些 rank 的可视化，不减少 64 rank 原始 Timer 数据采集。需要全部 rank 的合并可视化可设置 `0-63`，但文件会明显增大。
 
@@ -281,6 +352,8 @@ env -u PYTHONPATH PYTHONNOUSERSITE=1 "$CHECK_ROOT/timer/bin/python" \
 
 `--include-wait` 只能导出已记录的事件，不能补出未采集的逐 peer、flag 地址或 detail 信息。此流程的 timer wheel 是 **detail OFF**；如需新的 detail 打点，必须另定采集改动并独立构建，不能称当前数据已包含它。未校准的不同 rank 时钟不能直接拼成统一绝对时间轴。
 
+即使有一份记录源码、产物和运行来源的整网 trace，也不足以单独将等待或性能差异归因于硬件。
+
 ## 9. 怎样判断是否值得保留
 
 同时确认三层证据：
@@ -305,7 +378,7 @@ env -u PYTHONPATH PYTHONNOUSERSITE=1 "$CHECK_ROOT/timer/bin/python" \
 ## 10. 对应源码
 
 - [机制说明](https://github.com/meng-jia/DeepEP/blob/bf9e3d454679897a6c6fdb1ef7b799ea4b38d983/experiments/megamoe/docs/ep64_dispatch_pair.md)
-- [EP64 构建与运行脚本](https://github.com/meng-jia/DeepEP/blob/bf9e3d454679897a6c6fdb1ef7b799ea4b38d983/experiments/megamoe/scripts/run_p1_ep64.sh)
+- [EP64 构建与运行脚本](../scripts/run_p1_ep64.sh)（使用第 3 节冻结的实际 `PR24_SHA`，不要使用固定实现提交中的旧脚本）
 - [训练精度/计时入口](https://github.com/meng-jia/DeepEP/blob/bf9e3d454679897a6c6fdb1ef7b799ea4b38d983/experiments/megamoe/tests/w8a8/run_training.py)
 - [前向调度实现](https://github.com/meng-jia/DeepEP/blob/bf9e3d454679897a6c6fdb1ef7b799ea4b38d983/experiments/megamoe/csrc/kernels/mega_moe/mega_moe_wave_a8w8.hpp)
 
