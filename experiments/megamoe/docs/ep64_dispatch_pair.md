@@ -3,6 +3,8 @@
 基线：`7d0dbf56dc0a7c6ae4aff9f9c83523035daf56a1`。本候选只调整前向
 `DispatchAndSendReadyRows` 中非阻塞 Combine 的服务位置，未启动设备验证。
 
+构建开关、64-rank逐bit对照、计时与原始trace导出命令见[PR24使用说明](ep64_dispatch_pair_usage.md)。
+
 ## 机制与适用范围
 
 保持每次 Dispatch 最多16行、每次 `send(false)` 最多2个M256行组：
