@@ -304,7 +304,7 @@ def build_configuration(environment=None):
     for name, choices in {
         "INDEPENDENT_SCALE": (0, 1), "DATA_STAGES": (2, 3),
         "SCALE_K_BLOCKS": (2, 4, 8, 16), "WEIGHT_ORDER": tuple(range(9)), "FORWARD_ORDER": tuple(range(9)),
-        "PERSISTENT_WGRAD": (0, 1), "WEIGHT_PREFETCH": (0, 1),
+        "PERSISTENT_WGRAD": (0, 1), "WEIGHT_PREFETCH": (0, 1), "DISPATCH_PAIR": (0, 1),
     }.items():
         value = env.get("DEEPEP_MEGAMOE_W8A8_" + name, str(choices[0]))
         if value not in {str(x) for x in choices}:

@@ -24,6 +24,12 @@ PYBIND11_MODULE(_C, module)
     module.attr("quantized_enabled") = true;
     module.attr("bf16_default_udma_stages") = MegaMoeTransport::kBF16Default;
     module.attr("w8a8_default_udma_stages") = MegaMoeTransport::kW8A8Default;
+    // Build identity only; the per-call shape/transport guard must also match.
+#if DEEPEP_MEGAMOE_W8A8_DISPATCH_PAIR
+    module.attr("w8a8_dispatch_pair") = true;
+#else
+    module.attr("w8a8_dispatch_pair") = false;
+#endif
 #ifdef DEEPEP_MEGAMOE_UDMA
     module.def("training_udma_qps", [] { return deepep::megamoe::GetPlatformInfo().aic; });
 #endif
